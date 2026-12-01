@@ -1,0 +1,10 @@
+# Same engine as v1 (clipping-workflow)
+yt-dlp
+faster-whisper
+opencv-python-headless<5
+# Backend API
+fastapi>=0.110
+uvicorn[standard]>=0.29
+# optional, NVIDIA GPU speed-up (about 2 GB, already in the `clip` env):
+# nvidia-cublas-cu12
+# nvidia-cudnn-cu12==9.*

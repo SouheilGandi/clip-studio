@@ -1,0 +1,229 @@
+"""Job queue: runs each video through download -> transcribe -> pick -> render.
+
+Several jobs run at once (settings.parallel_jobs), but only one job at a time may use
+the GPU (transcription), so downloads and renders overlap with it instead of fighting
+over the laptop's 6 GB of video memory.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import engine
+from .ai import build_prompt, pick_clips
+from .ai.base import ProviderError
+from .db import ACTIVE, DB
+from .events import EventHub
+from .settings import Settings
+
+
+class JobQueue:
+    def __init__(self, db: DB, settings: Settings, hub: EventHub):
+        self.db = db
+        self.settings = settings
+        self.hub = hub
+        self.gpu_lock = threading.Lock()
+        self._cancel: set[int] = set()
+        self._running: set[int] = set()
+        self._lock = threading.Lock()
+        self._last_emit: dict[int, float] = {}
+        self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
+                                       thread_name_prefix="job")
+
+    # ------------------------------------------------------------- public
+    def start(self) -> None:
+        """Resume work left over from the last run (crash, app closed mid-job)."""
+        for jid in self.db.jobs_with_status(*ACTIVE):
+            self.db.update_job(jid, status="queued", message="resumed after restart")
+        for jid in self.db.jobs_with_status("queued"):
+            self._submit(jid)
+
+    def add(self, sources: list[str], options: dict) -> list[int]:
+        ids = []
+        for src in sources:
+            src = src.strip()
+            if not src:
+                continue
+            jid = self.db.add_job(src, options)
+            ids.append(jid)
+            self._emit_job(jid)
+            self._submit(jid)
+        return ids
+
+    def cancel(self, jid: int) -> None:
+        job = self.db.job(jid)
+        if not job:
+            return
+        if job["status"] == "queued" and jid not in self._running:
+            self.db.update_job(jid, status="cancelled", message="cancelled")
+            self._emit_job(jid)
+        with self._lock:
+            self._cancel.add(jid)
+
+    def retry(self, jid: int) -> None:
+        job = self.db.job(jid)
+        if not job or job["status"] in ACTIVE or jid in self._running:
+            return
+        with self._lock:
+            self._cancel.discard(jid)
+        self.db.update_job(jid, status="queued", progress=0, error=None, message="queued")
+        self._emit_job(jid)
+        self._submit(jid)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._cancel.update(self._running)
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+    # ------------------------------------------------------------- internals
+    def _submit(self, jid: int) -> None:
+        self.pool.submit(self._run_safe, jid)
+
+    def _cancelled(self, jid: int) -> bool:
+        with self._lock:
+            return jid in self._cancel
+
+    def _emit_job(self, jid: int) -> None:
+        job = self.db.job(jid)
+        if job:
+            self.hub.publish({"type": "job", "job": job})
+
+    def _set(self, jid: int, **fields) -> None:
+        self.db.update_job(jid, **fields)
+        self._emit_job(jid)
+
+    def _progress(self, jid: int, status: str):
+        def cb(frac: float, msg: str) -> None:
+            now = time.time()
+            if now - self._last_emit.get(jid, 0) < 0.5 and frac < 1:
+                return
+            self._last_emit[jid] = now
+            self._set(jid, status=status, progress=round(frac, 3), message=msg)
+        return cb
+
+    def _run_safe(self, jid: int) -> None:
+        job = self.db.job(jid)
+        if not job or job["status"] != "queued":
+            return
+        with self._lock:
+            if jid in self._running:
+                return
+            self._running.add(jid)
+        try:
+            self._run(jid)
+        except engine.Cancelled:
+            self._set(jid, status="cancelled", message="cancelled")
+        except Exception as e:  # keep the worker alive, show the error in the UI
+            traceback.print_exc()
+            self._set(jid, status="failed", error=str(e)[:2000], message="failed")
+        finally:
+            with self._lock:
+                self._running.discard(jid)
+                self._cancel.discard(jid)
+
+    def _run(self, jid: int) -> None:
+        s = self.settings.get()
+        job = self.db.job(jid)
+        assert job is not None
+        opts = {**s, **job["options"]}  # per-job options (preset) win over global settings
+        render_opts = engine.RenderOptions.from_dict({**s["render"], **(job["options"].get("render") or {})})
+        cancel = lambda: self._cancelled(jid)  # noqa: E731
+        work_root = Path(s["work_dir"])
+        work_root.mkdir(parents=True, exist_ok=True)
+
+        # 1. source video ------------------------------------------------
+        workdir = Path(job["workdir"]) if job.get("workdir") else None
+        src = next(workdir.glob("source.*"), None) if workdir and workdir.exists() else None
+        if src is None:
+            source = job["source"]
+            local = Path(source.strip('"'))
+            if local.exists():
+                video, title = local, local.stem
+            else:
+                self._set(jid, status="downloading", progress=0, message="starting download")
+                video = engine.download(source, work_root / "_downloads" / f"job_{jid}",
+                                        self._progress(jid, "downloading"), cancel)
+                title = video.stem
+            workdir = work_root / f"{jid:04d}_{engine.slug(title)}"
+            workdir.mkdir(parents=True, exist_ok=True)
+            src = workdir / ("source" + video.suffix.lower())
+            if local.exists():
+                shutil.copy2(video, src)
+            else:
+                shutil.move(str(video), src)
+                shutil.rmtree(video.parent, ignore_errors=True)
+            self._set(jid, title=title, workdir=str(workdir))
+
+        # 2. transcript (GPU: one job at a time) -------------------------
+        tr_path = workdir / "transcript.json"
+        meta_path = workdir / "meta.json"
+        if tr_path.exists() and meta_path.exists():
+            segs = json.loads(tr_path.read_text(encoding="utf-8"))
+            duration = json.loads(meta_path.read_text(encoding="utf-8"))["duration"]
+        else:
+            self._set(jid, status="transcribing", progress=0, message="waiting for the GPU")
+            with self.gpu_lock:
+                if cancel():
+                    raise engine.Cancelled()
+                segs, duration, lang, device = engine.transcribe(
+                    src, opts["whisper_model"], opts.get("language"), opts["device"],
+                    self._progress(jid, "transcribing"), cancel)
+            tr_path.write_text(json.dumps(segs, ensure_ascii=False, indent=1), encoding="utf-8")
+            meta_path.write_text(json.dumps({"duration": duration, "language": lang, "device": device}),
+                                 encoding="utf-8")
+        self._set(jid, duration=duration)
+        if not segs:
+            raise RuntimeError("no speech found in the video")
+
+        # 3. AI picks ----------------------------------------------------
+        picks_path = workdir / "picks.json"
+        prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration),
+                              int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"]))
+        (workdir / "transcript_for_claude.txt").write_text(prompt, encoding="utf-8")  # manual backup
+        if picks_path.exists():
+            picks = json.loads(picks_path.read_text(encoding="utf-8"))
+        else:
+            if cancel():
+                raise engine.Cancelled()
+            self._set(jid, status="picking", progress=0, message="asking the AI for the best moments")
+            try:
+                picks, provider = pick_clips(prompt, opts, log=lambda m: self._set(jid, message=m))
+            except ProviderError as e:
+                raise RuntimeError(str(e))
+            picks = [p for p in picks if p["start"] < duration]
+            for p in picks:
+                p["end"] = min(p["end"], duration)
+            picks_path.write_text(json.dumps(picks, ensure_ascii=False, indent=1), encoding="utf-8")
+            self._set(jid, provider=provider)
+
+        # 4. render ------------------------------------------------------
+        clip_ids = self.db.replace_clips(jid, picks)
+        clips_dir = workdir / "clips"
+        failures = 0
+        for n, (cid, p) in enumerate(zip(clip_ids, picks), 1):
+            if cancel():
+                raise engine.Cancelled()
+            self._set(jid, status="rendering", progress=(n - 1) / len(picks),
+                      message=f"rendering clip {n} of {len(picks)}")
+            name = f"{n:02d}_{engine.slug(p.get('title') or 'clip')}.mp4"
+            self.db.update_clip(cid, status="rendering")
+            try:
+                engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
+                                   clips_dir / name, render_opts, cancel)
+                self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
+            except engine.Cancelled:
+                self.db.update_clip(cid, status="pending")
+                raise
+            except Exception as e:
+                failures += 1
+                self.db.update_clip(cid, status="failed", error=str(e)[:500])
+            self.hub.publish({"type": "clips", "job_id": jid})
+        if failures == len(picks):
+            raise RuntimeError("every clip failed to render")
+        msg = f"{len(picks) - failures} clips ready" + (f", {failures} failed" if failures else "")
+        self._set(jid, status="done", progress=1, message=msg)
