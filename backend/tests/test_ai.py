@@ -61,3 +61,13 @@ def test_router_reports_all_failures(monkeypatch):
         raise AssertionError("expected ProviderError")
     except ProviderError as e:
         assert "not installed" in str(e) and "Gemini" in str(e)
+
+
+def test_claude_found_in_default_location_without_path(tmp_path, monkeypatch):
+    from clipstudio.ai import claude_code
+    exe = tmp_path / ("claude.exe" if os.name == "nt" else "claude")
+    exe.write_text("")
+    monkeypatch.setattr(claude_code.shutil, "which", lambda name: None)
+    monkeypatch.setattr(claude_code, "_default_locations", lambda: [str(tmp_path / "nope"), str(exe)])
+    ok, detail = ClaudeCodeProvider().available({})
+    assert ok and str(exe) in detail

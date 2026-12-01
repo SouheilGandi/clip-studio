@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -9,11 +10,22 @@ import tempfile
 from .base import Provider, ProviderError
 
 
+def _default_locations() -> list[str]:
+    """Where the official installers put Claude Code, for when it isn't on PATH yet."""
+    from pathlib import Path
+    home = Path.home()
+    exe = "claude.exe" if os.name == "nt" else "claude"
+    spots = [home / ".local" / "bin" / exe, home / ".claude" / "local" / exe]
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        spots.append(Path(os.environ["APPDATA"]) / "npm" / "claude.cmd")
+    return [str(p) for p in spots]
+
+
 def _find_claude(settings: dict) -> str | None:
     custom = (settings.get("claude_path") or "").strip()
     if custom:
         return custom if shutil.which(custom) or _exists(custom) else None
-    return shutil.which("claude")
+    return shutil.which("claude") or next((p for p in _default_locations() if _exists(p)), None)
 
 
 def _exists(p: str) -> bool:
