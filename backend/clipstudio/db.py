@@ -128,6 +128,17 @@ class DB:
             self.conn.commit()
         return ids
 
+    def add_clip(self, job_id: int, start: float, end: float, title: str = "", why: str = "") -> int:
+        now = time.time()
+        with self._lock:
+            idx = self.conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM clips WHERE job_id = ?",
+                                    (job_id,)).fetchone()[0]
+            cur = self.conn.execute(
+                'INSERT INTO clips(job_id, idx, start, "end", title, why, created_at, updated_at) '
+                "VALUES (?,?,?,?,?,?,?,?)", (job_id, idx, start, end, title, why, now, now))
+            self.conn.commit()
+            return int(cur.lastrowid)
+
     def update_clip(self, clip_id: int, **fields) -> None:
         bad = set(fields) - CLIP_FIELDS
         if bad:

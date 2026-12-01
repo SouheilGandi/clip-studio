@@ -42,7 +42,10 @@ export interface Clip {
   status: 'pending' | 'rendering' | 'ready' | 'failed' | 'approved' | 'rejected'
   path: string | null
   error: string | null
+  updated_at?: number
 }
+
+export interface Segment { s: number; e: number; text: string }
 
 export interface Settings {
   work_dir: string
@@ -94,7 +97,17 @@ export class Api {
   settings = () => this.req<Settings>('/settings')
   saveSettings = (s: Partial<Settings>) => this.req<Settings>('/settings', { method: 'PUT', body: JSON.stringify(s) })
   status = () => this.req<{ providers: ProviderStatus[]; ffmpeg: boolean; work_dir: string }>('/status')
-  clipUrl = (id: number) => `${this.base}/clips/${id}/video`
+  clipUrl = (id: number, v?: number | string) => `${this.base}/clips/${id}/video${v ? `?v=${v}` : ''}`
+  sourceUrl = (jobId: number) => `${this.base}/jobs/${jobId}/source`
+  transcript = (jobId: number) => this.req<Segment[]>(`/jobs/${jobId}/transcript`)
+  review = (clipId: number, action: 'approve' | 'reject' | 'reset') =>
+    this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
+  editClip = (clipId: number, patch: { start?: number; end?: number; title?: string }) =>
+    this.req<Clip>(`/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) })
+  addClip = (jobId: number, start: number, end: number, title = '') =>
+    this.req<Clip>(`/jobs/${jobId}/clips`, { method: 'POST', body: JSON.stringify({ start, end, title }) })
+  pickMore = (jobId: number, count: number) =>
+    this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }
 
 /** Connects to the backend through Electron, then keeps the job list live over a websocket. */
