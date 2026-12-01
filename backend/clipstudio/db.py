@@ -38,12 +38,28 @@ CREATE TABLE IF NOT EXISTS clips (
   updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS clips_job ON clips(job_id);
+CREATE TABLE IF NOT EXISTS campaigns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  rules_text TEXT DEFAULT '',
+  rules TEXT DEFAULT '{}',
+  logo_path TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
 """
+
+# columns added after the first release: (table, column, sql type)
+MIGRATIONS = [
+    ("jobs", "campaign_id", "INTEGER REFERENCES campaigns(id) ON DELETE SET NULL"),
+    ("clips", "score", "INTEGER"),
+]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
-              "provider", "duration", "error"}
-CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error"}
+              "provider", "duration", "error", "campaign_id"}
+CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score"}
+CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
 
 
 class DB:
@@ -53,14 +69,19 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        for table, col, typ in MIGRATIONS:
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self.conn.commit()
 
     # jobs
-    def add_job(self, source: str, options: dict) -> int:
+    def add_job(self, source: str, options: dict, campaign_id: int | None = None) -> int:
         now = time.time()
         with self._lock:
             cur = self.conn.execute(
-                "INSERT INTO jobs(source, options, created_at, updated_at) VALUES (?,?,?,?)",
-                (source, json.dumps(options), now, now))
+                "INSERT INTO jobs(source, options, campaign_id, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (source, json.dumps(options), campaign_id, now, now))
             self.conn.commit()
             return int(cur.lastrowid)
 
@@ -86,13 +107,15 @@ class DB:
             rows = self.conn.execute("SELECT * FROM jobs ORDER BY id DESC").fetchall()
             counts = {r["job_id"]: dict(r) for r in self.conn.execute(
                 "SELECT job_id, COUNT(*) AS total, SUM(status='ready') AS ready, "
-                "SUM(status='approved') AS approved, SUM(status='rejected') AS rejected "
+                "SUM(status='approved') AS approved, SUM(status='rejected') AS rejected, "
+                "MAX(score) AS best_score "
                 "FROM clips GROUP BY job_id").fetchall()}
         out = []
         for r in rows:
             j = self._job(r)
             c = counts.get(j["id"], {})
             j["clip_counts"] = {k: int(c.get(k) or 0) for k in ("total", "ready", "approved", "rejected")}
+            j["best_score"] = c.get("best_score")
             out.append(j)
         return out
 
@@ -121,21 +144,23 @@ class DB:
             ids = []
             for i, p in enumerate(picks, 1):
                 cur = self.conn.execute(
-                    'INSERT INTO clips(job_id, idx, start, "end", title, why, created_at, updated_at) '
-                    "VALUES (?,?,?,?,?,?,?,?)",
-                    (job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), now, now))
+                    'INSERT INTO clips(job_id, idx, start, "end", title, why, score, created_at, updated_at) '
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), p.get("score"),
+                     now, now))
                 ids.append(int(cur.lastrowid))
             self.conn.commit()
         return ids
 
-    def add_clip(self, job_id: int, start: float, end: float, title: str = "", why: str = "") -> int:
+    def add_clip(self, job_id: int, start: float, end: float, title: str = "", why: str = "",
+                 score: int | None = None) -> int:
         now = time.time()
         with self._lock:
             idx = self.conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM clips WHERE job_id = ?",
                                     (job_id,)).fetchone()[0]
             cur = self.conn.execute(
-                'INSERT INTO clips(job_id, idx, start, "end", title, why, created_at, updated_at) '
-                "VALUES (?,?,?,?,?,?,?,?)", (job_id, idx, start, end, title, why, now, now))
+                'INSERT INTO clips(job_id, idx, start, "end", title, why, score, created_at, updated_at) '
+                "VALUES (?,?,?,?,?,?,?,?,?)", (job_id, idx, start, end, title, why, score, now, now))
             self.conn.commit()
             return int(cur.lastrowid)
 
@@ -158,3 +183,55 @@ class DB:
         with self._lock:
             r = self.conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
         return dict(r) if r else None
+
+    # campaigns
+    def add_campaign(self, name: str) -> int:
+        now = time.time()
+        with self._lock:
+            cur = self.conn.execute("INSERT INTO campaigns(name, created_at, updated_at) VALUES (?,?,?)",
+                                    (name, now, now))
+            self.conn.commit()
+            return int(cur.lastrowid)
+
+    def update_campaign(self, cid: int, **fields) -> None:
+        bad = set(fields) - CAMPAIGN_FIELDS
+        if bad:
+            raise ValueError(f"unknown campaign fields {bad}")
+        if "rules" in fields and not isinstance(fields["rules"], str):
+            fields["rules"] = json.dumps(fields["rules"])
+        fields["updated_at"] = time.time()
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock:
+            self.conn.execute(f"UPDATE campaigns SET {cols} WHERE id = ?", (*fields.values(), cid))
+            self.conn.commit()
+
+    def campaign(self, cid: int) -> dict | None:
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM campaigns WHERE id = ?", (cid,)).fetchone()
+        return self._campaign(r) if r else None
+
+    def campaigns(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM campaigns ORDER BY updated_at DESC").fetchall()
+            counts = {r[0]: (r[1], r[2]) for r in self.conn.execute(
+                "SELECT j.campaign_id, COUNT(DISTINCT j.id), COUNT(c.id) FROM jobs j "
+                "LEFT JOIN clips c ON c.job_id = j.id GROUP BY j.campaign_id").fetchall()}
+        out = []
+        for r in rows:
+            d = self._campaign(r)
+            d["projects"], d["clips"] = counts.get(d["id"], (0, 0))
+            out.append(d)
+        return out
+
+    def delete_campaign(self, cid: int) -> None:
+        """Projects stay, they move to "No campaign"."""
+        with self._lock:
+            self.conn.execute("UPDATE jobs SET campaign_id = NULL WHERE campaign_id = ?", (cid,))
+            self.conn.execute("DELETE FROM campaigns WHERE id = ?", (cid,))
+            self.conn.commit()
+
+    @staticmethod
+    def _campaign(r: sqlite3.Row) -> dict:
+        d = dict(r)
+        d["rules"] = json.loads(d.get("rules") or "{}")
+        return d

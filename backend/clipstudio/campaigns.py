@@ -1,0 +1,189 @@
+"""Campaign rules: read them from pasted text or a PDF, turn them into settings with the AI,
+and merge them into each job's options at run time.
+
+A campaign's `rules` dict is the checklist the user confirms in the app. Every key is
+optional: None (or missing) means "the campaign says nothing, use the app settings".
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Callable
+
+LOGO_POSITIONS = ("tl", "tr", "bl", "br")
+
+DEFAULT_RULES: dict = {
+    "summary": "",            # one or two lines, shown on the campaign card
+    "min_len": None,          # seconds
+    "max_len": None,
+    "num_picks": None,        # clips per video
+    "language": None,         # "en", "fr" ... (captions / post captions)
+    "captions": None,         # True/False: burned-in captions required / forbidden
+    "hook_title": None,       # True/False: on-screen hook title at the top
+    "logo_required": False,
+    "logo_position": "tr",
+    "logo_scale": 0.12,       # fraction of the 1080 px frame width
+    "logo_opacity": 1.0,
+    "required_mentions": [],  # @handles, brand names, links that must appear
+    "hashtags": [],
+    "banned": [],             # words / topics / content that must not appear
+    "picking_guidance": "",   # what kind of moments to pick, for the AI picker
+    "other_rules": [],        # anything else worth keeping in front of the user
+}
+
+EXTRACT_PROMPT = """You read the rules of a short-form video clipping campaign (content rewards /
+clipping programs) and turn them into settings for my clipping app.
+
+Reply with ONLY one JSON object, no text around it, with exactly these keys:
+{{
+  "summary": "one short sentence describing the campaign",
+  "min_len": minimum clip length in seconds or null,
+  "max_len": maximum clip length in seconds or null,
+  "num_picks": clips per source video if the rules say so, else null,
+  "language": "en"/"fr"/... if a language is required, else null,
+  "captions": true if captions/subtitles are required, false if forbidden, else null,
+  "hook_title": true if an on-screen title/hook text is required, false if forbidden, else null,
+  "logo_required": true if a logo, watermark or brand mark must be shown on the clip,
+  "logo_position": one of "tl","tr","bl","br" if the rules say where (top-left, top-right,
+                   bottom-left, bottom-right), else "tr",
+  "required_mentions": ["@handles, brand names or links that must be mentioned or tagged"],
+  "hashtags": ["#required", "#hashtags"],
+  "banned": ["things that must NOT appear: words, topics, competitor names, content types"],
+  "picking_guidance": "what kind of moments the clips must focus on, written as an
+                       instruction for the person picking moments from the video",
+  "other_rules": ["every other rule worth remembering (posting, formatting, deadlines, platforms)"]
+}}
+Use null or [] when the rules say nothing. Do not invent rules.
+
+CAMPAIGN RULES:
+"""
+
+
+def pdf_text(path: Path) -> str:
+    """Text of a PDF. Needs pypdf (pure Python, in requirements.txt)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError as e:  # pragma: no cover - depends on the env
+        raise RuntimeError("reading PDFs needs pypdf: run `pip install pypdf` in the clip env") from e
+    reader = PdfReader(str(path))
+    text = "\n".join((page.extract_text() or "") for page in reader.pages).strip()
+    if not text:
+        raise RuntimeError("this PDF has no selectable text (scanned image?). Paste the rules instead.")
+    return text
+
+
+def _as_list(v) -> list[str]:
+    if v is None:
+        return []
+    if isinstance(v, str):
+        v = [v]
+    return [str(x).strip() for x in v if str(x).strip()]
+
+
+def _as_int(v, lo: int, hi: int):
+    try:
+        n = int(round(float(v)))
+    except (TypeError, ValueError):
+        return None
+    return max(lo, min(hi, n))
+
+
+def _as_bool(v):
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return {"true": True, "yes": True, "false": False, "no": False}.get(v.strip().lower())
+    return bool(v)
+
+
+def normalize_rules(d: dict | None) -> dict:
+    """Clean a rules dict (from the AI or from the app) into the DEFAULT_RULES shape."""
+    d = d or {}
+    out = dict(DEFAULT_RULES)
+    out["summary"] = str(d.get("summary") or "").strip()[:300]
+    out["min_len"] = _as_int(d.get("min_len"), 3, 600)
+    out["max_len"] = _as_int(d.get("max_len"), 3, 600)
+    if out["min_len"] and out["max_len"] and out["min_len"] > out["max_len"]:
+        out["min_len"], out["max_len"] = out["max_len"], out["min_len"]
+    out["num_picks"] = _as_int(d.get("num_picks"), 1, 30)
+    lang = d.get("language")
+    out["language"] = str(lang).strip().lower()[:5] if lang else None
+    out["captions"] = _as_bool(d.get("captions"))
+    out["hook_title"] = _as_bool(d.get("hook_title"))
+    out["logo_required"] = bool(_as_bool(d.get("logo_required")))
+    pos = str(d.get("logo_position") or "tr").lower()
+    out["logo_position"] = pos if pos in LOGO_POSITIONS else "tr"
+    try:
+        out["logo_scale"] = max(0.03, min(0.6, float(d.get("logo_scale") or 0.12)))
+    except (TypeError, ValueError):
+        out["logo_scale"] = 0.12
+    try:
+        op = d.get("logo_opacity")
+        out["logo_opacity"] = max(0.1, min(1.0, float(1.0 if op is None else op)))
+    except (TypeError, ValueError):
+        out["logo_opacity"] = 1.0
+    for k in ("required_mentions", "hashtags", "banned", "other_rules"):
+        out[k] = _as_list(d.get(k))
+    out["picking_guidance"] = str(d.get("picking_guidance") or "").strip()[:2000]
+    return out
+
+
+def parse_rules_answer(raw: str) -> dict:
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object found in the AI answer")
+    return normalize_rules(json.loads(raw[start:end + 1]))
+
+
+def extract_rules(text: str, settings: dict, ask: Callable[[str, dict], tuple[str, str]]) -> dict:
+    """Ask the AI to turn rules text into settings. `ask(prompt, settings)` -> (raw, provider)."""
+    text = text.strip()
+    if not text:
+        raise ValueError("no rules text to read")
+    raw, _provider = ask(EXTRACT_PROMPT + text[:60000], settings)
+    return parse_rules_answer(raw)
+
+
+def guidance_for_prompt(rules: dict) -> str:
+    """Campaign rules written as extra instructions for the clip picker."""
+    lines = []
+    if rules.get("summary"):
+        lines.append(f"- Campaign: {rules['summary']}")
+    if rules.get("picking_guidance"):
+        lines.append(f"- Focus: {rules['picking_guidance']}")
+    if rules.get("banned"):
+        lines.append("- NEVER pick moments containing: " + "; ".join(rules["banned"]))
+    if rules.get("required_mentions"):
+        lines.append("- Prefer moments that mention: " + "; ".join(rules["required_mentions"]))
+    for r in rules.get("other_rules") or []:
+        lines.append(f"- {r}")
+    if not lines:
+        return ""
+    return "\nCAMPAIGN RULES (follow strictly, they decide whether my clips get paid):\n" + "\n".join(lines) + "\n"
+
+
+def apply_campaign(opts: dict, render: dict, campaign: dict | None,
+                   job_keys: set[str] | frozenset = frozenset()) -> tuple[dict, dict, str]:
+    """Merge a campaign into (job options, render options). Returns them plus picker guidance.
+
+    Order of precedence: per-job options set at upload > campaign rules > app settings.
+    `opts` already holds settings merged with the job options; `job_keys` are the keys the
+    job set explicitly, which the campaign does not override.
+    """
+    if not campaign:
+        return opts, render, ""
+    rules = normalize_rules(campaign.get("rules"))
+    opts = dict(opts)
+    for k in ("min_len", "max_len", "num_picks", "language"):
+        if rules.get(k) is not None and k not in job_keys:
+            opts[k] = rules[k]
+    render = dict(render)
+    if rules.get("captions") is not None:
+        render["captions"] = rules["captions"]
+    if rules.get("hook_title") is not None:
+        render["title"] = rules["hook_title"]
+    logo = campaign.get("logo_path")
+    if logo and Path(logo).exists():
+        render.update(logo=str(logo), logo_pos=rules["logo_position"], logo_scale=rules["logo_scale"],
+                      logo_opacity=rules["logo_opacity"])
+    return opts, render, guidance_for_prompt(rules)

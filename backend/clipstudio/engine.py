@@ -282,12 +282,31 @@ class RenderOptions:
     title: bool = True            # hook text box at the top
     captions: bool = True
     highlight: bool = True        # highlight the spoken word
+    logo: str = ""                # image file shown on top of the clip ("" = none)
+    logo_pos: str = "tr"          # tl | tr | bl | br
+    logo_scale: float = 0.12      # logo width as a fraction of the frame width
+    logo_opacity: float = 1.0
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "RenderOptions":
         d = d or {}
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
         return cls(**known)
+
+
+LOGO_MARGIN = 48
+
+
+def logo_filter(base: str, logo_input: int, opts: RenderOptions) -> str:
+    """filter_complex part that puts the logo (input #logo_input) over stream [base] -> [v]."""
+    w = max(16, int(OUT_W * opts.logo_scale)) // 2 * 2
+    m = LOGO_MARGIN
+    x = f"{m}" if opts.logo_pos in ("tl", "bl") else f"W-w-{m}"
+    # bottom logos sit above the caption zone's lower margin, top logos above the hook title
+    y = f"{m}" if opts.logo_pos in ("tl", "tr") else f"H-h-{m + 120}"
+    alpha = f",colorchannelmixer=aa={opts.logo_opacity:.2f}" if opts.logo_opacity < 0.999 else ""
+    return (f"[{logo_input}:v]scale={w}:-1,format=rgba{alpha}[lg];"
+            f"[{base}][lg]overlay=x={x}:y={y}:format=auto[v]")
 
 
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
@@ -310,12 +329,20 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                        opts.font, opts.font_size, opts.words, opts.highlight)
         subs = f"ass={ass_name}" if opts.captions else "null"
         final = out_path.name
+        logo = Path(opts.logo) if opts.logo else None
+        if logo and not logo.exists():
+            logo = None
         if opts.mode == "face":
             fps = probe_fps(tmp)
+            if logo:
+                video = ["-filter_complex", f"[0:v]{subs}[s];" + logo_filter("s", 2, opts), "-map", "[v]"]
+                extra = ["-i", str(logo)]
+            else:
+                video, extra = ["-map", "0:v", "-vf", subs], []
             ff = subprocess.Popen(
                 ["ffmpeg", "-y", "-loglevel", "error",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", f"{fps:.3f}", "-i", "-",
-                 "-i", tmp.name, "-map", "0:v", "-map", "1:a?", "-vf", subs, "-shortest", *enc, final],
+                 "-i", tmp.name, *extra, *video, "-map", "1:a?", "-shortest", *enc, final],
                 stdin=subprocess.PIPE, cwd=out)
             assert ff.stdin is not None
             try:
@@ -335,10 +362,12 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             if opts.mode == "blur":
                 vf = (f"[0:v]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,crop={OUT_W}:{OUT_H},"
                       f"boxblur=25:2,eq=brightness=-0.08[bg];[0:v]scale={OUT_W}:-2[fg];"
-                      f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{subs}[v]")
+                      f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{subs}[s]")
             else:
-                vf = f"[0:v]crop=ih*9/16:ih,scale={OUT_W}:{OUT_H},{subs}[v]"
-            _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, "-filter_complex", vf,
+                vf = f"[0:v]crop=ih*9/16:ih,scale={OUT_W}:{OUT_H},{subs}[s]"
+            vf += (";" + logo_filter("s", 1, opts)) if logo else ";[s]null[v]"
+            extra = ["-i", str(logo)] if logo else []
+            _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *extra, "-filter_complex", vf,
                   "-map", "[v]", "-map", "0:a?", *enc, final], cancel, cwd=out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -359,8 +388,12 @@ def parse_picks(raw: str):
         except (KeyError, ValueError, TypeError):
             continue
         if e > s:
+            try:
+                score = max(0, min(100, int(round(float(p["score"])))))
+            except (KeyError, ValueError, TypeError):
+                score = None
             clean.append({"start": s, "end": e, "title": str(p.get("title", "")).strip(),
-                          "why": str(p.get("why", "")).strip()})
+                          "why": str(p.get("why", "")).strip(), "score": score})
     if not clean:
         raise ValueError("the AI answer had no usable picks")
     return clean

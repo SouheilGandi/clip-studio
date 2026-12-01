@@ -13,7 +13,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .ai import provider_status
+from .ai import ask, provider_status
+from .ai.base import ProviderError
+from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import DB
 from .events import EventHub
 from .settings import Settings, app_home
@@ -39,6 +41,33 @@ class PickMore(BaseModel):
 class NewJobs(BaseModel):
     sources: list[str] = Field(min_length=1)
     options: dict = Field(default_factory=dict)  # per-job overrides: num_picks, language, render{...}
+    campaign_id: int | None = None
+
+
+class JobEdit(BaseModel):
+    campaign_id: int | None = None  # None = move to "No campaign"
+
+
+class NewCampaign(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class CampaignEdit(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    rules_text: str | None = None
+    rules: dict | None = None
+
+
+class RulesSource(BaseModel):
+    text: str = ""
+    pdf_path: str = ""  # a PDF on this computer (picked in the app)
+
+
+class LogoSource(BaseModel):
+    path: str  # an image on this computer (picked or dropped in the app)
+
+
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
 def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
@@ -87,7 +116,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     @app.post("/jobs")
     def add_jobs(body: NewJobs):
-        ids = queue.add(body.sources, body.options)
+        if body.campaign_id is not None and not db.campaign(body.campaign_id):
+            raise HTTPException(404, "campaign not found")
+        ids = queue.add(body.sources, body.options, body.campaign_id)
         if not ids:
             raise HTTPException(400, "no valid links")
         return {"ids": ids}
@@ -98,6 +129,17 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if not job:
             raise HTTPException(404, "job not found")
         return {**job, "clips": db.clips(jid)}
+
+    @app.patch("/jobs/{jid}")
+    def edit_job(jid: int, body: JobEdit):
+        if not db.job(jid):
+            raise HTTPException(404, "job not found")
+        if body.campaign_id is not None and not db.campaign(body.campaign_id):
+            raise HTTPException(404, "campaign not found")
+        db.update_job(jid, campaign_id=body.campaign_id)
+        job = db.job(jid)
+        hub.publish({"type": "job", "job": job})
+        return job
 
     @app.post("/jobs/{jid}/cancel")
     def cancel_job(jid: int):
@@ -172,6 +214,111 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if not c or not c.get("path") or not Path(c["path"]).exists():
             raise HTTPException(404, "clip file not found")
         return FileResponse(c["path"], media_type="video/mp4")
+
+    # campaigns
+    def _campaign(cid: int) -> dict:
+        c = db.campaign(cid)
+        if not c:
+            raise HTTPException(404, "campaign not found")
+        return c
+
+    def _campaign_changed(cid: int) -> dict:
+        c = _campaign(cid)
+        hub.publish({"type": "campaign", "campaign_id": cid})
+        return c
+
+    @app.get("/campaigns")
+    def list_campaigns():
+        return db.campaigns()
+
+    @app.post("/campaigns")
+    def add_campaign(body: NewCampaign):
+        cid = db.add_campaign(body.name.strip())
+        db.update_campaign(cid, rules=normalize_rules({}))
+        return _campaign_changed(cid)
+
+    @app.get("/campaigns/{cid}")
+    def get_campaign(cid: int):
+        return _campaign(cid)
+
+    @app.patch("/campaigns/{cid}")
+    def edit_campaign(cid: int, body: CampaignEdit):
+        _campaign(cid)
+        fields = {}
+        if body.name is not None:
+            fields["name"] = body.name.strip()
+        if body.rules_text is not None:
+            fields["rules_text"] = body.rules_text
+        if body.rules is not None:
+            fields["rules"] = normalize_rules(body.rules)
+        if fields:
+            db.update_campaign(cid, **fields)
+        return _campaign_changed(cid)
+
+    @app.delete("/campaigns/{cid}")
+    def delete_campaign(cid: int):
+        c = _campaign(cid)
+        db.delete_campaign(cid)
+        if c.get("logo_path"):
+            shutil.rmtree(Path(c["logo_path"]).parent, ignore_errors=True)
+        hub.publish({"type": "campaign", "campaign_id": cid})
+        return {"ok": True}
+
+    @app.post("/campaigns/{cid}/read-rules")
+    def read_rules(cid: int, body: RulesSource):
+        """Read rules (pasted text and/or a PDF) with the AI. Returns suggested settings for the
+        user to confirm; nothing is saved until the app PATCHes the campaign."""
+        _campaign(cid)
+        text = body.text.strip()
+        if body.pdf_path:
+            p = Path(body.pdf_path.strip('"'))
+            if not p.is_file() or p.suffix.lower() != ".pdf":
+                raise HTTPException(400, "pick a .pdf file")
+            try:
+                text = (text + "\n\n" + pdf_text(p)).strip()
+            except RuntimeError as e:
+                raise HTTPException(422, str(e))
+        if not text:
+            raise HTTPException(400, "paste the rules or pick a PDF first")
+        try:
+            rules = extract_rules(text, settings.get(), ask)
+        except ProviderError as e:
+            raise HTTPException(502, str(e))
+        except ValueError as e:
+            raise HTTPException(502, f"the AI answer could not be read: {e}")
+        return {"rules_text": text, "rules": rules}
+
+    @app.post("/campaigns/{cid}/logo")
+    def set_logo(cid: int, body: LogoSource):
+        _campaign(cid)
+        src = Path(body.path.strip('"'))
+        ext = src.suffix.lower()
+        if not src.is_file() or ext not in IMAGE_TYPES:
+            raise HTTPException(400, "pick a PNG, JPG or WEBP image")
+        folder = home / "campaigns" / str(cid)
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("logo.*"):
+            old.unlink(missing_ok=True)
+        dest = folder / f"logo{ext}"
+        shutil.copy2(src, dest)
+        db.update_campaign(cid, logo_path=str(dest))
+        return _campaign_changed(cid)
+
+    @app.delete("/campaigns/{cid}/logo")
+    def remove_logo(cid: int):
+        c = _campaign(cid)
+        if c.get("logo_path"):
+            Path(c["logo_path"]).unlink(missing_ok=True)
+        db.update_campaign(cid, logo_path=None)
+        return _campaign_changed(cid)
+
+    @app.get("/campaigns/{cid}/logo")
+    def get_logo(cid: int):
+        c = _campaign(cid)
+        p = Path(c["logo_path"]) if c.get("logo_path") else None
+        if not p or not p.exists():
+            raise HTTPException(404, "no logo")
+        return FileResponse(p, media_type=IMAGE_TYPES.get(p.suffix.lower(), "image/png"))
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
