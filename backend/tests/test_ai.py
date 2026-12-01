@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import sys
 
 from clipstudio.ai import router
 from clipstudio.ai.base import ProviderError
@@ -8,11 +9,18 @@ from clipstudio.ai.claude_code import ClaudeCodeProvider
 from clipstudio.ai.prompt import build_prompt
 
 
-def _fake_claude(tmp_path, payload: dict, name="claude"):
-    script = tmp_path / name
-    script.write_text("#!/bin/sh\ncat > /dev/null\necho '" + json.dumps(payload).replace("'", "") + "'\n")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return str(script)
+def _fake_claude(tmp_path, payload: dict):
+    """A stand-in `claude` CLI that swallows stdin and prints a fixed JSON result."""
+    py = tmp_path / "fake_claude.py"
+    py.write_text("import sys\nsys.stdin.read()\nprint(" + repr(json.dumps(payload)) + ")\n")
+    if os.name == "nt":  # Windows can't run a shebang script: use a .cmd wrapper, like npm's claude.cmd
+        exe = tmp_path / "claude.cmd"
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{py}"\r\n')
+    else:
+        exe = tmp_path / "claude"
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    return str(exe)
 
 
 def test_prompt_mentions_avoid_ranges():
