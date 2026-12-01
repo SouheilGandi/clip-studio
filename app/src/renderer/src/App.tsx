@@ -5,12 +5,13 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { QueueView } from '@/views/QueueView'
 import { SettingsView } from '@/views/SettingsView'
+import { ReviewView } from '@/views/ReviewView'
 
 type View = 'queue' | 'review' | 'settings'
 
 const NAV: { id: View; label: string; icon: typeof ListVideo; soon?: boolean }[] = [
   { id: 'queue', label: 'Queue', icon: ListVideo },
-  { id: 'review', label: 'Review', icon: Film, soon: true },
+  { id: 'review', label: 'Review', icon: Film },
   { id: 'settings', label: 'Settings', icon: SettingsIcon }
 ]
 
@@ -71,7 +72,7 @@ export default function App() {
       </aside>
 
       <main className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-5xl px-8 py-8">
+        <div className={cn('mx-auto px-8 py-8', view === 'review' ? 'max-w-7xl' : 'max-w-5xl')}>
           <h1 className="mb-6 text-xl font-semibold">{NAV.find((n) => n.id === view)?.label}</h1>
           {error ? (
             <div className="rounded-xl border border-bad/40 bg-bad/10 p-5 text-sm">
@@ -87,6 +88,8 @@ export default function App() {
           ) : view === 'queue' ? (
             <QueueView api={api} jobs={jobs} tick={clipsTick}
               defaults={{ picks: settings?.num_picks ?? 5, mode: settings?.render.mode ?? 'face' }} />
+          ) : view === 'review' ? (
+            <ReviewView api={api} jobs={jobs} tick={clipsTick} />
           ) : view === 'settings' ? (
             <SettingsView api={api} onSaved={(s) => { setSettings(s); api.status().then((x) => setProviders(x.providers)) }}
               onRestart={() => connect(true)} />
