@@ -1,5 +1,5 @@
 # Same engine as v1 (clipping-workflow)
-yt-dlp
+yt-dlp[default]   # [default] adds the YouTube challenge solver (needs deno on PATH)
 faster-whisper
 opencv-python-headless<5
 # Backend API
