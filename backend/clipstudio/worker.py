@@ -34,6 +34,8 @@ class JobQueue:
         self._last_emit: dict[int, float] = {}
         self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
                                        thread_name_prefix="job")
+        # single clip re-renders from the review screen run beside the main queue
+        self.render_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="render")
 
     # ------------------------------------------------------------- public
     def start(self) -> None:
@@ -79,6 +81,144 @@ class JobQueue:
         with self._lock:
             self._cancel.update(self._running)
         self.pool.shutdown(wait=False, cancel_futures=True)
+        self.render_pool.shutdown(wait=False, cancel_futures=True)
+
+    # ------------------------------------------------------------- review screen
+    def edit_clip(self, cid: int, start: float | None = None, end: float | None = None,
+                  title: str | None = None) -> dict:
+        """Change a clip's range and/or hook title. Range or title changes re-render it."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        if c["status"] == "rendering":
+            raise ValueError("clip is still rendering")
+        job = self.db.job(c["job_id"])
+        dur = (job or {}).get("duration") or 1e9
+        new_start = max(0.0, float(start if start is not None else c["start"]))
+        new_end = min(float(dur), float(end if end is not None else c["end"]))
+        if new_end - new_start < 1:
+            raise ValueError("a clip must be at least 1 second long")
+        fields = {"start": round(new_start, 2), "end": round(new_end, 2)}
+        if title is not None:
+            fields["title"] = title.strip()
+        self.db.update_clip(cid, status="rendering", **fields)
+        self.hub.publish({"type": "clips", "job_id": c["job_id"]})
+        self.render_pool.submit(self._rerender_safe, cid)
+        return self.db.clip(cid) or {}
+
+    def add_clip(self, jid: int, start: float, end: float, title: str = "") -> dict:
+        job = self.db.job(jid)
+        if not job or not job.get("workdir"):
+            raise KeyError("job has no video yet")
+        start = max(0.0, float(start))
+        end = min(float(job.get("duration") or end), float(end))
+        if end - start < 1:
+            raise ValueError("a clip must be at least 1 second long")
+        cid = self.db.add_clip(jid, round(start, 2), round(end, 2), title.strip(), "added by you")
+        self.db.update_clip(cid, status="rendering")
+        self.hub.publish({"type": "clips", "job_id": jid})
+        self.render_pool.submit(self._rerender_safe, cid)
+        return self.db.clip(cid) or {}
+
+    def set_clip_review(self, cid: int, status: str) -> None:
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        if c["status"] not in ("ready", "approved", "rejected"):
+            raise ValueError(f"clip is {c['status']}")
+        self.db.update_clip(cid, status=status)
+        self.hub.publish({"type": "clips", "job_id": c["job_id"]})
+
+    def pick_more(self, jid: int, count: int = 3) -> None:
+        job = self.db.job(jid)
+        if not job or job["status"] in ACTIVE or jid in self._running:
+            raise ValueError("job is busy")
+        if not job.get("workdir") or not (Path(job["workdir"]) / "transcript.json").exists():
+            raise ValueError("job has no transcript yet")
+        with self._lock:
+            self._running.add(jid)
+            self._cancel.discard(jid)
+        self.pool.submit(self._pick_more_safe, jid, max(1, min(int(count), 10)))
+
+    def _context(self, jid: int):
+        job = self.db.job(jid)
+        assert job and job.get("workdir")
+        workdir = Path(job["workdir"])
+        src = next(workdir.glob("source.*"))
+        segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
+        s = self.settings.get()
+        opts = {**s, **job["options"]}
+        render_opts = engine.RenderOptions.from_dict({**s["render"], **(job["options"].get("render") or {})})
+        return job, workdir, src, segs, opts, render_opts
+
+    def _render_one(self, cid: int, cancel=lambda: False) -> None:
+        c = self.db.clip(cid)
+        assert c is not None
+        job, workdir, src, segs, _opts, render_opts = self._context(c["job_id"])
+        name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
+        out = workdir / "clips" / name
+        engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel)
+        old = c.get("path")
+        if old and Path(old) != out:
+            Path(old).unlink(missing_ok=True)
+        self.db.update_clip(cid, status="ready", path=str(out), error=None)
+
+    def _rerender_safe(self, cid: int) -> None:
+        c = self.db.clip(cid)
+        if not c:
+            return
+        try:
+            self._render_one(cid)
+        except Exception as e:
+            traceback.print_exc()
+            self.db.update_clip(cid, status="failed", error=str(e)[:500])
+        self.hub.publish({"type": "clips", "job_id": c["job_id"]})
+
+    def _pick_more_safe(self, jid: int, count: int) -> None:
+        cancel = lambda: self._cancelled(jid)  # noqa: E731
+        try:
+            job, workdir, src, segs, opts, _ = self._context(jid)
+            existing = self.db.clips(jid)
+            avoid = [(c["start"], c["end"]) for c in existing]
+            self._set(jid, status="picking", progress=0, message=f"asking the AI for {count} more moments")
+            prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(job["duration"] or 0), count,
+                                  int(opts["min_len"]), int(opts["max_len"]), avoid=avoid)
+            try:
+                picks, provider = pick_clips(prompt, opts, log=lambda m: self._set(jid, message=m))
+            except ProviderError as e:
+                raise RuntimeError(str(e))
+            dur = job["duration"] or 1e9
+            picks = [p for p in picks if p["start"] < dur and not any(
+                min(p["end"], e) - max(p["start"], s) > 0.5 * (p["end"] - p["start"]) for s, e in avoid)]
+            if not picks:
+                raise RuntimeError("the AI found no new moments that don't overlap existing clips")
+            ids = [self.db.add_clip(jid, p["start"], min(p["end"], dur), p["title"], p.get("why", "")) for p in picks]
+            for n, cid in enumerate(ids, 1):
+                if cancel():
+                    raise engine.Cancelled()
+                self._set(jid, status="rendering", progress=(n - 1) / len(ids),
+                          message=f"rendering new clip {n} of {len(ids)}")
+                self.db.update_clip(cid, status="rendering")
+                try:
+                    self._render_one(cid, cancel)
+                except engine.Cancelled:
+                    self.db.update_clip(cid, status="pending")
+                    raise
+                except Exception as e:
+                    self.db.update_clip(cid, status="failed", error=str(e)[:500])
+                self.hub.publish({"type": "clips", "job_id": jid})
+            self._set(jid, status="done", progress=1, provider=provider,
+                      message=f"{len(ids)} more clips added")
+        except engine.Cancelled:
+            self._set(jid, status="done", message="pick more cancelled")
+        except Exception as e:
+            traceback.print_exc()
+            # the original clips are still fine, so keep the job usable and show why
+            self._set(jid, status="done", message=f"pick more failed: {str(e)[:300]}")
+        finally:
+            with self._lock:
+                self._running.discard(jid)
+                self._cancel.discard(jid)
 
     # ------------------------------------------------------------- internals
     def _submit(self, jid: int) -> None:

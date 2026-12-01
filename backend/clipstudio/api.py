@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +18,22 @@ from .db import DB
 from .events import EventHub
 from .settings import Settings, app_home
 from .worker import JobQueue
+
+
+class ClipEdit(BaseModel):
+    start: float | None = None
+    end: float | None = None
+    title: str | None = None
+
+
+class NewClip(BaseModel):
+    start: float
+    end: float
+    title: str = ""
+
+
+class PickMore(BaseModel):
+    count: int = 3
 
 
 class NewJobs(BaseModel):
@@ -101,6 +118,52 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
             raise HTTPException(409, "cancel the job first")
         db.delete_job(jid)  # files on disk are kept
         hub.publish({"type": "job_deleted", "job_id": jid})
+        return {"ok": True}
+
+    @app.get("/jobs/{jid}/source")
+    def job_source(jid: int):
+        job = db.job(jid)
+        src = next(Path(job["workdir"]).glob("source.*"), None) if job and job.get("workdir") else None
+        if not src:
+            raise HTTPException(404, "source video not found")
+        return FileResponse(src, media_type="video/mp4")
+
+    @app.get("/jobs/{jid}/transcript")
+    def job_transcript(jid: int):
+        job = db.job(jid)
+        p = Path(job["workdir"]) / "transcript.json" if job and job.get("workdir") else None
+        if not p or not p.exists():
+            raise HTTPException(404, "no transcript yet")
+        segs = json.loads(p.read_text(encoding="utf-8"))
+        return [{"s": s["s"], "e": s["e"], "text": s["text"]} for s in segs]
+
+    def _guard(fn, *a, **k):
+        try:
+            return fn(*a, **k)
+        except KeyError as e:
+            raise HTTPException(404, str(e).strip("'"))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/jobs/{jid}/clips")
+    def add_clip(jid: int, body: NewClip):
+        return _guard(queue.add_clip, jid, body.start, body.end, body.title)
+
+    @app.post("/jobs/{jid}/pick-more")
+    def pick_more(jid: int, body: PickMore):
+        _guard(queue.pick_more, jid, body.count)
+        return {"ok": True}
+
+    @app.patch("/clips/{cid}")
+    def edit_clip(cid: int, body: ClipEdit):
+        return _guard(queue.edit_clip, cid, body.start, body.end, body.title)
+
+    @app.post("/clips/{cid}/{action}")
+    def review_clip(cid: int, action: str):
+        status = {"approve": "approved", "reject": "rejected", "reset": "ready"}.get(action)
+        if not status:
+            raise HTTPException(404, "unknown action")
+        _guard(queue.set_clip_review, cid, status)
         return {"ok": True}
 
     @app.get("/clips/{cid}/video")
