@@ -8,3 +8,5 @@ app/dist/
 work/
 *.log
 .env
+*.tsbuildinfo
+*.lnk

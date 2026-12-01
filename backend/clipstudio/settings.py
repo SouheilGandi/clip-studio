@@ -1,0 +1,90 @@
+"""User settings, stored as JSON next to the database (never inside the repo)."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from dataclasses import asdict
+from pathlib import Path
+
+from .ai.gemini import DEFAULT_MODELS
+from .engine import RenderOptions
+
+SECRET_KEYS = {"gemini_api_key"}
+
+
+def app_home() -> Path:
+    env = os.environ.get("CLIPSTUDIO_HOME")
+    if env:
+        p = Path(env)
+    elif os.name == "nt" and os.environ.get("APPDATA"):
+        p = Path(os.environ["APPDATA"]) / "ClipStudio"
+    else:
+        p = Path.home() / ".clipstudio"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def defaults() -> dict:
+    return {
+        "work_dir": str(Path.home() / "clipping-workflow" / "work"),
+        "whisper_model": "small",
+        "language": None,            # None = auto-detect; "en", "fr", "ar" ... to force
+        "device": "auto",            # auto | cuda | cpu
+        "ai_order": ["claude", "gemini"],
+        "claude_path": "",           # empty = find `claude` on PATH
+        "claude_model": "",          # empty = Claude Code default
+        "gemini_api_key": "",
+        "gemini_models": list(DEFAULT_MODELS),
+        "ai_timeout_s": 600,
+        "num_picks": 5,
+        "min_len": 20,
+        "max_len": 60,
+        "parallel_jobs": 2,
+        "render": asdict(RenderOptions()),
+    }
+
+
+def mask(value: str) -> str:
+    return ("•" * 8 + value[-4:]) if value else ""
+
+
+class Settings:
+    def __init__(self, path: Path | None = None):
+        self.path = path or (app_home() / "settings.json")
+        self._lock = threading.Lock()
+        self._data = defaults()
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text(encoding="utf-8"))
+                self._merge(saved)
+            except (json.JSONDecodeError, OSError):
+                pass
+
+    def _merge(self, new: dict) -> None:
+        base = defaults()
+        for k, v in new.items():
+            if k not in base:
+                continue
+            if k in SECRET_KEYS and isinstance(v, str) and v.startswith("•"):
+                continue  # masked value sent back by the UI: keep the stored secret
+            if k == "render" and isinstance(v, dict):
+                self._data["render"] = {**self._data.get("render", {}), **v}
+            else:
+                self._data[k] = v
+
+    def get(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self._data))
+
+    def public(self) -> dict:
+        d = self.get()
+        for k in SECRET_KEYS:
+            d[k] = mask(d.get(k) or "")
+        return d
+
+    def update(self, new: dict) -> dict:
+        with self._lock:
+            self._merge(new)
+            self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        return self.public()
