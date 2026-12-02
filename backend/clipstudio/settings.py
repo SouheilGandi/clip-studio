@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -13,14 +14,42 @@ from .engine import RenderOptions
 SECRET_KEYS = {"gemini_api_key"}
 
 
+def _old_homes() -> list[Path]:
+    """Where earlier versions kept their data on Windows. AppData gets silently redirected
+    for apps started from inside a packaged app (like Claude desktop), so there can be two copies."""
+    out: list[Path] = []
+    if os.environ.get("APPDATA"):
+        out.append(Path(os.environ["APPDATA"]) / "ClipStudio")
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    out += sorted(Path(local).glob("Packages/*/LocalCache/Roaming/ClipStudio"))
+    return out
+
+
+def _migrate(home: Path, old: list[Path]) -> None:
+    """First run in the new folder: copy over the most recently used old data folder."""
+    if (home / "clipstudio.db").exists():
+        return
+    found = [d for d in old if (d / "clipstudio.db").is_file()]
+    if not found:
+        return
+    newest = max(found, key=lambda d: (d / "clipstudio.db").stat().st_mtime)
+    shutil.copytree(newest, home, dirs_exist_ok=True)
+
+
 def app_home() -> Path:
+    """The data folder (database + settings). On Windows it is C:\\Users\\<you>\\ClipStudio, outside
+    AppData, so the app sees the same data however it was started."""
     env = os.environ.get("CLIPSTUDIO_HOME")
     if env:
         p = Path(env)
-    elif os.name == "nt" and os.environ.get("APPDATA"):
-        p = Path(os.environ["APPDATA"]) / "ClipStudio"
-    else:
-        p = Path.home() / ".clipstudio"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    if os.name == "nt":
+        p = Path.home() / "ClipStudio"
+        p.mkdir(parents=True, exist_ok=True)
+        _migrate(p, _old_homes())
+        return p
+    p = Path.home() / ".clipstudio"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
