@@ -6,14 +6,17 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select, Toggle } from '@/components/ui/field'
+import { AccountsCard, SlotsInput } from '@/components/Posting'
 
 const PROVIDER_NAMES: Record<string, string> = { claude: 'Claude (Claude Code, your plan)', gemini: 'Gemini Flash (free API)' }
 
-export function SettingsView({ api, onSaved, onRestart }: { api: Api; onSaved: (s: Settings) => void; onRestart: () => void }) {
+export function SettingsView({ api, onSaved, onRestart, postsTick = 0 }: { api: Api; onSaved: (s: Settings) => void; onRestart: () => void; postsTick?: number }) {
   const [s, setS] = useState<Settings | null>(null)
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [providers, setProviders] = useState<ProviderStatus[]>([])
   const [saved, setSaved] = useState('')
+  const [autostart, setAutostart] = useState<boolean | null>(null)
+  useEffect(() => { window.desktop.getAutostart().then(setAutostart).catch(() => setAutostart(null)) }, [])
 
   const load = async () => {
     setS(await api.settings())
@@ -196,6 +199,22 @@ export function SettingsView({ api, onSaved, onRestart }: { api: Api; onSaved: (
             <Toggle checked={s.render.title} onChange={(v) => setR('title', v)} label="Hook title at top" />
             <Toggle checked={s.render.captions} onChange={(v) => setR('captions', v)} label="Captions" />
             <Toggle checked={s.render.highlight} onChange={(v) => setR('highlight', v)} label="Highlight spoken word" />
+          </div>
+        </CardBody>
+      </Card>
+
+      <AccountsCard api={api} tick={postsTick} />
+
+      <Card>
+        <CardHeader><CardTitle>Posting queue</CardTitle></CardHeader>
+        <CardBody className="grid grid-cols-2 gap-4">
+          <div>
+            <Label hint="Your local time, comma separated. Each account gets one clip per time. A campaign can set its own.">Posting times</Label>
+            <SlotsInput value={s.post_slots ?? []} placeholder="14:00, 19:00, 01:00" onChange={(v) => set('post_slots', v)} />
+          </div>
+          <div className="flex flex-col justify-end gap-2">
+            <Toggle checked={!!autostart} onChange={async (v) => setAutostart(await window.desktop.setAutostart(v))} label="Start Clip Studio with Windows" />
+            <p className="text-[11px] text-muted">Closing the window keeps the app in the tray so reminders still come. Quit from the tray icon.</p>
           </div>
         </CardBody>
       </Card>

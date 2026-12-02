@@ -56,12 +56,40 @@ export interface CampaignRules {
   other_rules: string[]
 }
 
+export type Platform = 'tiktok' | 'instagram' | 'youtube'
+export const PLATFORMS: { id: Platform; label: string }[] = [
+  { id: 'tiktok', label: 'TikTok' },
+  { id: 'instagram', label: 'Instagram Reels' },
+  { id: 'youtube', label: 'YouTube Shorts' }
+]
+export interface Account { id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number }
+export interface Post {
+  id: number
+  clip_id: number
+  account_id: number | null
+  account_name: string | null
+  platform: Platform
+  status: 'scheduled' | 'posted' | 'skipped'
+  due_at: number
+  posted_at: number | null
+  url: string | null
+  clip_title: string | null
+  job_id: number
+  score: number | null
+  job_title: string | null
+  campaign_id: number | null
+  campaign_name: string | null
+}
+/** Who a campaign's clips are posted to by default, and its own posting times ([] = the app's). */
+export interface CampaignPosting { account_ids: number[]; slots: string[] }
+
 export interface Campaign {
   id: number
   name: string
   rules_text: string
   rules: CampaignRules
   logo_path: string | null
+  posting: CampaignPosting
   created_at: number
   updated_at: number
   projects?: number
@@ -199,6 +227,7 @@ export interface Settings {
   parallel_jobs: number
   export_dir: string
   cleanup_days: number
+  post_slots: string[]
   render: RenderOptions
 }
 
@@ -233,7 +262,7 @@ export class Api {
   campaigns = () => this.req<Campaign[]>('/campaigns')
   campaign = (id: number) => this.req<Campaign>(`/campaigns/${id}`)
   addCampaign = (name: string) => this.req<Campaign>('/campaigns', { method: 'POST', body: JSON.stringify({ name }) })
-  editCampaign = (id: number, patch: { name?: string; rules_text?: string; rules?: CampaignRules }) =>
+  editCampaign = (id: number, patch: { name?: string; rules_text?: string; rules?: CampaignRules; posting?: CampaignPosting }) =>
     this.req<Campaign>(`/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
   deleteCampaign = (id: number, withProjects = true) =>
     this.req<{ ok: boolean; projects_deleted: number; bytes_freed: number }>(
@@ -293,6 +322,20 @@ export class Api {
   cleanCaptions = (clipId: number, captions: CaptionLine[]) =>
     this.req<{ captions: CaptionLine[] }>(`/clips/${clipId}/clean-captions`,
       { method: 'POST', body: JSON.stringify({ captions: captions.map(({ s, e, text }) => ({ s, e, text })) }) })
+  accounts = () => this.req<Account[]>('/accounts')
+  addAccount = (platform: Platform, name: string) =>
+    this.req<Account>('/accounts', { method: 'POST', body: JSON.stringify({ platform, name }) })
+  renameAccount = (id: number, name: string) =>
+    this.req<Account>(`/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) })
+  deleteAccount = (id: number) => this.req(`/accounts/${id}`, { method: 'DELETE' })
+  /** queue clips for accounts (next free time slots), or make them due right away with now */
+  addPosts = (clipIds: number[], accountIds: number[], now = false) =>
+    this.req<Post[]>('/posts', { method: 'POST', body: JSON.stringify({ clip_ids: clipIds, account_ids: accountIds, now }) })
+  posts = (q: { campaign_id?: number; clip_id?: number; status?: Post['status']; no_campaign?: boolean } = {}) =>
+    this.req<Post[]>('/posts?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])))
+  editPost = (id: number, patch: { status?: Post['status']; url?: string; due_at?: number }) =>
+    this.req<Post>(`/posts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
+  deletePost = (id: number) => this.req(`/posts/${id}`, { method: 'DELETE' })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }
@@ -304,6 +347,7 @@ export function useBackend() {
   const [jobs, setJobs] = useState<Job[]>([])
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [clipsTick, setClipsTick] = useState(0)
+  const [postsTick, setPostsTick] = useState(0)
   const wsRef = useRef<WebSocket | null>(null)
 
   const connect = useCallback(async (restart = false) => {
@@ -354,6 +398,8 @@ export function useBackend() {
           refreshCampaigns()
         } else if (ev.type === 'campaign') {
           refreshCampaigns()
+        } else if (ev.type === 'posts') {
+          setPostsTick((t) => t + 1)
         } else if (ev.type === 'clips') {
           setClipsTick((t) => t + 1)
           refresh()
@@ -371,5 +417,5 @@ export function useBackend() {
     }
   }, [api, refresh, refreshCampaigns])
 
-  return { api, error, jobs, campaigns, refresh, refreshCampaigns, connect, clipsTick }
+  return { api, error, jobs, campaigns, refresh, refreshCampaigns, connect, clipsTick, postsTick }
 }

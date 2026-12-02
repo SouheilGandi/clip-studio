@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import styles
+from . import posting, styles
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -102,10 +103,37 @@ class NewCampaign(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class CampaignPosting(BaseModel):
+    account_ids: list[int] = Field(default_factory=list)  # pre-ticked when posting this campaign's clips
+    slots: list[str] = Field(default_factory=list)        # own posting times, [] = the app's
+
+
 class CampaignEdit(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     rules_text: str | None = None
     rules: dict | None = None
+    posting: CampaignPosting | None = None
+
+
+class NewAccount(BaseModel):
+    platform: str
+    name: str = Field(min_length=1, max_length=80)
+
+
+class AccountEdit(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class NewPosts(BaseModel):
+    clip_ids: list[int] = Field(min_length=1)
+    account_ids: list[int] = Field(min_length=1)
+    now: bool = False                # post right away instead of the next free slots
+
+
+class PostEdit(BaseModel):
+    status: str | None = None        # scheduled | posted | skipped
+    url: str | None = None
+    due_at: float | None = None
 
 
 class RulesSource(BaseModel):
@@ -452,6 +480,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
             fields["rules_text"] = body.rules_text
         if body.rules is not None:
             fields["rules"] = normalize_rules(body.rules)
+        if body.posting is not None:
+            fields["posting"] = {"account_ids": body.posting.account_ids,
+                                 "slots": posting.clean_slots(body.posting.slots)}
         if fields:
             db.update_campaign(cid, **fields)
         return _campaign_changed(cid)
@@ -544,6 +575,163 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if not p or not p.exists():
             raise HTTPException(404, "no logo")
         return FileResponse(p, media_type=IMAGE_TYPES.get(p.suffix.lower(), "image/png"))
+
+    # ------------------------------------------------------------- posting
+    def _account_out(a: dict) -> dict:
+        return {**a, "login_url": posting.LOGIN_URLS.get(a["platform"], ""),
+                "upload_url": posting.UPLOAD_URLS.get(a["platform"], "")}
+
+    @app.get("/accounts")
+    def list_accounts():
+        return [_account_out(a) for a in db.accounts()]
+
+    @app.post("/accounts")
+    def add_account(body: NewAccount):
+        if body.platform not in posting.PLATFORMS:
+            raise HTTPException(400, "platform must be tiktok, instagram or youtube")
+        aid = db.add_account(body.platform, body.name.strip())
+        hub.publish({"type": "posts"})
+        return _account_out(db.account(aid))
+
+    @app.patch("/accounts/{aid}")
+    def edit_account(aid: int, body: AccountEdit):
+        if not db.account(aid):
+            raise HTTPException(404, "account not found")
+        db.rename_account(aid, body.name.strip())
+        hub.publish({"type": "posts"})
+        return _account_out(db.account(aid))
+
+    @app.delete("/accounts/{aid}")
+    def delete_account(aid: int):
+        if not db.account(aid):
+            raise HTTPException(404, "account not found")
+        db.delete_account(aid)
+        hub.publish({"type": "posts"})
+        return {"ok": True}
+
+    def _slots_for(clip_id: int) -> list[str]:
+        c = db.clip(clip_id)
+        job = db.job(c["job_id"]) if c else None
+        camp = db.campaign(job["campaign_id"]) if job and job.get("campaign_id") else None
+        own = (camp or {}).get("posting", {}).get("slots") or []
+        return posting.clean_slots(own) or posting.clean_slots(settings.get().get("post_slots")) or posting.DEFAULT_SLOTS
+
+    def _roll_missed() -> None:
+        """Due posts nobody posted within 2 h move to the account's next free slot."""
+        now = time.time()
+        late = [p for p in db.posts(status="scheduled") if p["due_at"] < now - posting.MISSED_AFTER_S]
+        for p in late:
+            taken = {round(x["due_at"]) for x in db.posts(status="scheduled")
+                     if x["account_id"] == p["account_id"] and x["id"] != p["id"]}
+            db.update_post(p["id"], due_at=posting.next_slot(_slots_for(p["clip_id"]), now, taken))
+        if late:
+            hub.publish({"type": "posts"})
+
+    @app.post("/posts")
+    def add_posts(body: NewPosts):
+        """Queue clips for accounts: each (clip, account) gets the account's next free slot,
+        never the same slot as the clip on another account, so it goes out staggered.
+        With `now`, they are due right away. A clip already queued or posted on an account
+        is not added twice (with `now`, its queued post becomes due now)."""
+        now = time.time()
+        accounts = {a["id"]: a for a in db.accounts()}
+        unknown = [a for a in body.account_ids if a not in accounts]
+        if unknown:
+            raise HTTPException(404, f"account(s) not found: {unknown}")
+        out = []
+        for cid in body.clip_ids:
+            c = db.clip(cid)
+            if not c:
+                raise HTTPException(404, f"clip {cid} not found")
+            if not c.get("path"):
+                raise HTTPException(409, f"clip {cid} has no video yet")
+            mine = db.posts(clip_id=cid)
+            slots = _slots_for(cid)
+            for aid in body.account_ids:
+                old = next((p for p in mine if p["account_id"] == aid and p["status"] in ("scheduled", "posted")), None)
+                if old:
+                    if body.now and old["status"] == "scheduled":
+                        db.update_post(old["id"], due_at=now)
+                        out.append(old["id"])
+                    continue
+                if body.now:
+                    due = now
+                else:
+                    sched = db.posts(status="scheduled")
+                    taken = {round(p["due_at"]) for p in sched if p["account_id"] == aid}
+                    avoid = {round(p["due_at"]) for p in sched if p["clip_id"] == cid}
+                    due = posting.next_slot(slots, now, taken, avoid)
+                out.append(db.add_post(cid, accounts[aid], due))
+        hub.publish({"type": "posts"})
+        return [db.post(p) for p in out]
+
+    @app.get("/posts")
+    def list_posts(campaign_id: int | None = None, clip_id: int | None = None, status: str | None = None,
+                   no_campaign: bool = False):
+        _roll_missed()
+        return db.posts(campaign_id=campaign_id, clip_id=clip_id, status=status, any_campaign=not no_campaign)
+
+    @app.get("/posts/due")
+    def due_posts():
+        """Queued posts whose time has come (the desktop app notifies you about them)."""
+        _roll_missed()
+        now = time.time()
+        return [p for p in db.posts(status="scheduled") if p["due_at"] <= now]
+
+    def _post(pid: int) -> dict:
+        p = db.post(pid)
+        if not p:
+            raise HTTPException(404, "post not found")
+        return p
+
+    @app.patch("/posts/{pid}")
+    def edit_post(pid: int, body: PostEdit):
+        p = _post(pid)
+        fields: dict = {}
+        if body.status is not None:
+            if body.status not in ("scheduled", "posted", "skipped"):
+                raise HTTPException(400, "status must be scheduled, posted or skipped")
+            fields["status"] = body.status
+            fields["posted_at"] = time.time() if body.status == "posted" else None
+        if body.url is not None:
+            url = body.url.strip()
+            fields["url"] = posting.find_link(p["platform"], url) or url or None
+        if body.due_at is not None:
+            fields["due_at"] = float(body.due_at)
+        if fields:
+            db.update_post(pid, **fields)
+        hub.publish({"type": "posts"})
+        return db.post(pid)
+
+    @app.delete("/posts/{pid}")
+    def delete_post(pid: int):
+        _post(pid)
+        db.delete_post(pid)
+        hub.publish({"type": "posts"})
+        return {"ok": True}
+
+    @app.post("/posts/{pid}/prepare")
+    def prepare_post(pid: int):
+        """Everything the posting window needs: the up-to-date video file (edited clips are
+        rebuilt first) and the text to type, written by the AI if the clip has none yet."""
+        p = _post(pid)
+        c = db.clip(p["clip_id"])
+        queue.render_changed([c["id"]])
+        if not (c.get("post") or {}).get(p["platform"] if p["platform"] != "youtube" else "youtube_title"):
+            try:
+                queue.write_posts(c["job_id"], [c["id"]], only_missing=True)
+            except (KeyError, ValueError):
+                pass  # posting still works, the caption box just starts with the hook title
+        c = db.clip(p["clip_id"])
+        if not c.get("path") or not Path(c["path"]).exists():
+            raise HTTPException(409, "the clip's video file is missing, open the clip and export it again")
+        acc = db.account(p["account_id"]) if p.get("account_id") else None
+        return {"post": p, "file": str(Path(c["path"]).resolve()),
+                **posting.caption_for(p["platform"], c.get("post"), c.get("title") or ""),
+                "upload_url": posting.UPLOAD_URLS[p["platform"]],
+                "link_pattern": posting.POST_LINK[p["platform"]].pattern,
+                "account": _account_out(acc) if acc else None,
+                "platform_name": posting.PLATFORM_NAMES[p["platform"]]}
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
