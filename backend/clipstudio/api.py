@@ -329,6 +329,13 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         clips.sort(key=lambda c: (-(c["score"] if c["score"] is not None else -1), c["job_id"], c["idx"]))
         return clips
 
+    @app.get("/clips/{cid}")
+    def get_clip(cid: int):
+        c = db.clip(cid)
+        if not c:
+            raise HTTPException(404, "clip not found")
+        return c
+
     @app.get("/clips/{cid}/thumb")
     def clip_thumb(cid: int):
         try:

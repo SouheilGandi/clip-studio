@@ -1,0 +1,458 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CloudCheck, Copy, Film,
+  Image as ImageIcon, LayoutPanelTop, Loader2, MessageSquareText, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
+} from 'lucide-react'
+import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Job, Overlay, Segment } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/field'
+import { Timeline } from '@/components/Timeline'
+import { TrimBar } from '@/components/TrimBar'
+import { PostPanel, RuleChecks } from '@/components/Publish'
+import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+
+/** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
+interface Doc {
+  start: number; end: number; title: string
+  style: CaptionStyle; lines: CaptionLine[]; layout: ClipLayout; overlays: Overlay[]
+}
+type Tab = 'clip' | 'style' | 'captions' | 'layout' | 'images' | 'post'
+
+const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
+  { id: 'clip', label: 'Clip', icon: Scissors },
+  { id: 'style', label: 'Style', icon: Palette },
+  { id: 'captions', label: 'Captions', icon: Captions },
+  { id: 'layout', label: 'Layout', icon: LayoutPanelTop },
+  { id: 'images', label: 'Images', icon: ImageIcon },
+  { id: 'post', label: 'Post', icon: MessageSquareText }
+]
+
+const STATUS: Record<Clip['status'], { label: string; tone: 'neutral' | 'accent' | 'good' | 'bad' }> = {
+  pending: { label: 'waiting', tone: 'neutral' }, rendering: { label: 'processing', tone: 'accent' },
+  ready: { label: 'to review', tone: 'accent' }, approved: { label: 'approved', tone: 'good' },
+  rejected: { label: 'rejected', tone: 'bad' }, failed: { label: 'failed', tone: 'bad' }
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const texts = (l: CaptionLine[]) => l.map((x) => x.text)
+
+function docOf(c: Clip, l: ClipLook): Doc {
+  return { start: c.start, end: c.end, title: c.title, style: l.style, lines: l.captions, layout: l.layout, overlays: l.overlays }
+}
+
+/** The changes between what is saved and what is on screen, as a PATCH body. */
+function patchOf(saved: Doc, now: Doc) {
+  const p: Parameters<Api['editClip']>[1] = {}
+  if (Math.abs(saved.start - now.start) > 0.04 || Math.abs(saved.end - now.end) > 0.04) { p.start = now.start; p.end = now.end }
+  if (saved.title !== now.title) p.title = now.title
+  if (!same(saved.style, now.style)) p.style = now.style
+  if (!same(texts(saved.lines), texts(now.lines))) p.captions = now.lines.map(({ s, e, text }) => ({ s, e, text }))
+  if (!same(saved.layout, now.layout)) p.layout = now.layout
+  if (!same(saved.overlays, now.overlays)) p.overlays = now.overlays
+  return Object.keys(p).length ? p : null
+}
+
+function usePreviewWidth() {
+  const calc = () => Math.max(240, Math.min(430, Math.floor((window.innerHeight - 330) * 9 / 16)))
+  const [w, setW] = useState(calc)
+  useEffect(() => {
+    const on = () => setW(calc())
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
+  return w
+}
+
+/**
+ * Full-screen editor for one clip, with ◀ ▶ through the clips you opened it from (ranked by score).
+ * Every change shows in the preview at once and is saved by itself; Undo steps back.
+ */
+export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onOpen, onBack }: {
+  api: Api; jobs: Job[]; list: number[]; clipId: number; logoVersion?: number; tick: number
+  onOpen: (clipId: number, list: number[]) => void; onBack: () => void
+}) {
+  const [clip, setClip] = useState<Clip | null>(null)
+  const [jobClips, setJobClips] = useState<Clip[]>([])
+  const [look, setLook] = useState<ClipLook | null>(null)
+  const [doc, setDocState] = useState<Doc | null>(null)
+  const saved = useRef<Doc | null>(null)
+  const history = useRef<{ stack: Doc[]; at: number; key: string }>({ stack: [], at: 0, key: '' })
+  const [, bump] = useState(0)
+  const [saving, setSaving] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('clip')
+  const [titles, setTitles] = useState<string[]>([])
+  const [selOverlay, setSelOverlay] = useState<number | null>(null)
+  const [source, setSource] = useState(false)
+  const [segments, setSegments] = useState<Segment[]>([])
+  const [more, setMore] = useState(3)
+  const [playhead, setPlayhead] = useState(0)
+  const srcVideo = useRef<HTMLVideoElement>(null)
+  const fonts = useFonts(api)
+  const presets = usePresets(api)
+  const width = usePreviewWidth()
+
+  const job = jobs.find((j) => j.id === clip?.job_id) ?? null
+  const pos = list.indexOf(clipId)
+  const editable = !!clip && !['pending', 'rendering'].includes(clip.status)
+
+  // ------------------------------------------------------------------ loading
+  const loadJob = useCallback(async (jobId: number) => {
+    const j = await api.job(jobId)
+    setJobClips(j.clips)
+    const c = j.clips.find((x) => x.id === clipId)
+    if (c) setClip(c)
+    return c
+  }, [api, clipId])
+
+  useEffect(() => {
+    let stale = false
+    setClip(null); setLook(null); setDocState(null); saved.current = null
+    history.current = { stack: [], at: 0, key: '' }
+    setTitles([]); setSelOverlay(null); setErr(null); setNote(null); setSaving('idle')
+    ;(async () => {
+      const c = await loadJob((await api.clip(clipId)).job_id)
+      if (stale || !c || ['pending', 'rendering'].includes(c.status)) return
+      const l = await api.look(clipId)
+      if (stale) return
+      setLook(l)
+      const d = docOf(c, l)
+      saved.current = d
+      setDocState(d)
+    })().catch((e) => !stale && setErr(String(e)))
+    return () => { stale = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, clipId])
+
+  // live updates from the backend (status, rule checks, post texts); the doc on screen stays as it is
+  useEffect(() => {
+    if (!clip) return
+    loadJob(clip.job_id).then(async (c) => {
+      if (c && !look && !['pending', 'rendering'].includes(c.status)) { // finished processing while open
+        const l = await api.look(c.id)
+        setLook(l); const d = docOf(c, l); saved.current = d; setDocState(d)
+      }
+    }).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick])
+
+  // ------------------------------------------------------------------ editing + undo
+  const change = useCallback((p: Partial<Doc>, key = Object.keys(p).join()) => {
+    setDocState((d) => {
+      if (!d) return d
+      const h = history.current
+      const now = Date.now()
+      if (now - h.at > 800 || h.key !== key) { h.stack.push(d); if (h.stack.length > 100) h.stack.shift() }
+      h.at = now; h.key = key
+      return { ...d, ...p }
+    })
+    bump((n) => n + 1)
+  }, [])
+
+  const undo = useCallback(() => {
+    const prev = history.current.stack.pop()
+    if (prev) { history.current.key = ''; setDocState(prev); bump((n) => n + 1) }
+  }, [])
+
+  // ------------------------------------------------------------------ auto-save
+  const docRef = useRef(doc)
+  docRef.current = doc
+  const inFlight = useRef<Promise<void> | null>(null)
+
+  const save = useCallback(async () => {
+    if (inFlight.current) await inFlight.current
+    const now = docRef.current
+    const base = saved.current
+    if (!now || !base) return
+    const patch = patchOf(base, now)
+    if (!patch) return
+    const run = (async () => {
+      setSaving('saving')
+      try {
+        const c = await api.editClip(clipId, patch)
+        saved.current = now
+        setClip((old) => (old ? { ...old, ...c, checks: old.checks } : c))
+        setSaving('saved')
+        // a new range brings new automatic caption lines (unless you typed your own)
+        if (patch.start != null && !patch.captions && look && !look.edited) {
+          const l = await api.look(clipId)
+          setLook(l)
+          saved.current = { ...saved.current!, lines: l.captions }
+          setDocState((d) => (d ? { ...d, lines: l.captions } : d))
+        } else if (patch.captions && look && !look.edited) {
+          setLook({ ...look, edited: true })
+        }
+      } catch (e) {
+        setSaving('error')
+        setErr(e instanceof Error ? e.message : String(e))
+      }
+    })()
+    inFlight.current = run
+    await run
+    inFlight.current = null
+  }, [api, clipId, look])
+
+  useEffect(() => {
+    if (!doc || !saved.current || !patchOf(saved.current, doc)) return
+    const t = setTimeout(() => { save() }, 600)
+    return () => clearTimeout(t)
+  }, [doc, save])
+
+  // save what is left when leaving this clip
+  useEffect(() => () => { save() }, [save])
+
+  // ------------------------------------------------------------------ actions
+  async function act(kind: string, fn: () => Promise<unknown>) {
+    setErr(null); setBusy(kind)
+    try { await fn() } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(null) }
+  }
+
+  const go = (dir: number) => {
+    const n = list[pos + dir]
+    if (n != null) onOpen(n, list)
+  }
+
+  const review = (action: 'approve' | 'reject' | 'reset') => clip && act(action, async () => {
+    await save()
+    await api.review(clip.id, action)
+    setClip({ ...clip, status: action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'ready' })
+    if (action !== 'reset') go(1)
+  })
+
+  const reloadLook = async () => {
+    const [l, c] = await Promise.all([api.look(clipId), loadJob(clip!.job_id)])
+    setLook(l)
+    if (c) { const d = docOf(c, l); saved.current = d; setDocState(d) }
+  }
+
+  const suggest = () => act('titles', async () => setTitles((await api.suggestTitles(clipId)).titles))
+  const cleanCaptions = () => doc && act('clean', async () => {
+    const r = await api.cleanCaptions(clipId, doc.lines)
+    change({ lines: r.captions }, 'ai-lines')
+  })
+  const applyEverywhere = () => act('apply', async () => {
+    await save()
+    const r = await api.applyStyle(clipId)
+    setNote(`This look now applies to ${r.updated} clip${r.updated === 1 ? '' : 's'} and to future ones.`)
+  })
+
+  // speech of the video, for the trim bar and the source timeline
+  useEffect(() => {
+    setSegments([])
+    if (job) api.transcript(job.id).then(setSegments).catch(() => {})
+  }, [job?.id, api]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (source && srcVideo.current && doc) { srcVideo.current.currentTime = doc.start; setPlayhead(doc.start) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, clipId])
+
+  // keyboard: A approve, R reject, ← → previous/next, Ctrl+Z undo
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if ((e.target as HTMLElement)?.closest('input, textarea')) return // let the field undo its own typing
+        e.preventDefault(); undo(); return
+      }
+      if ((e.target as HTMLElement)?.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'a' && clip?.status === 'ready') review('approve')
+      else if (e.key === 'r' && clip?.status === 'ready') review('reject')
+      else if (e.key === 'ArrowRight') go(1)
+      else if (e.key === 'ArrowLeft') go(-1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const timelineClips = useMemo(() => jobClips, [jobClips])
+  const st = clip ? STATUS[clip.status] : null
+  const canUndo = history.current.stack.length > 0
+
+  return (
+    <div className="space-y-4 pb-8">
+      {/* top bar */}
+      <div className="flex items-center gap-3">
+        <Button size="sm" variant="ghost" onClick={() => { save(); onBack() }}><ArrowLeft size={15} /> All clips</Button>
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="ghost" disabled={pos <= 0} onClick={() => go(-1)} title="Previous clip (←)"><ChevronLeft size={16} /></Button>
+          <span className="text-xs tabular-nums text-muted">{pos + 1} / {list.length}</span>
+          <Button size="sm" variant="ghost" disabled={pos < 0 || pos >= list.length - 1} onClick={() => go(1)} title="Next clip (→)"><ChevronRight size={16} /></Button>
+        </div>
+        <div className="min-w-0 flex-1 truncate text-sm text-muted">{job?.title || job?.source}</div>
+        <span className="flex items-center gap-1.5 text-xs text-muted">
+          {saving === 'saving' ? <><Loader2 size={13} className="animate-spin" /> Saving…</>
+            : saving === 'saved' ? <><CloudCheck size={14} className="text-good" /> Saved</>
+            : saving === 'error' ? <span className="text-bad">Not saved</span> : null}
+        </span>
+        <Button size="sm" variant="ghost" disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={14} /> Undo</Button>
+        {st && <Badge tone={st.tone}>{st.label}</Badge>}
+        {clip && (clip.status === 'approved' || clip.status === 'rejected') ? (
+          <Button size="sm" onClick={() => review('reset')} disabled={!!busy}><RotateCcw size={14} /> Back to review</Button>
+        ) : (
+          <>
+            <Button size="sm" variant="danger" disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('reject')} title="R"><X size={14} /> Reject</Button>
+            <Button size="sm" className="bg-good/20 text-good hover:bg-good/30" disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('approve')} title="A"><Check size={14} /> Approve</Button>
+          </>
+        )}
+      </div>
+
+      {err && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{err}</div>}
+      {note && <div className="rounded-lg border border-good/30 bg-good/10 px-3 py-2 text-sm text-good">{note}</div>}
+
+      {!clip ? (
+        <div className="flex items-center gap-2 py-20 text-sm text-muted"><Loader2 size={16} className="animate-spin" /> Loading clip…</div>
+      ) : !editable ? (
+        <div className="grid place-items-center rounded-xl border border-line py-24 text-sm text-muted">
+          <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> This clip is still being made. It opens here when it is ready.</span>
+        </div>
+      ) : (
+        <div className="grid grid-cols-[minmax(360px,440px)_1fr] items-start gap-6">
+          {/* tools */}
+          <div className="overflow-hidden rounded-xl border border-line bg-panel">
+            <div className="grid grid-cols-6 border-b border-line">
+              {TABS.map((t) => (
+                <button key={t.id} onClick={() => setTab(t.id)}
+                  className={cn('flex flex-col items-center gap-1 py-2.5 text-[11px] cursor-pointer transition-colors',
+                    tab === t.id ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
+                  <t.icon size={16} className={tab === t.id ? 'text-accent' : ''} /> {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="max-h-[calc(100vh-260px)] space-y-4 overflow-y-auto p-4">
+              {!doc || !look ? <p className="text-xs text-muted">Loading…</p> : <>
+                {tab === 'clip' && <>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold">Hook title</span>
+                      <Button size="sm" variant="ghost" disabled={!!busy} onClick={suggest} title="Ask the AI for 3 hook titles">
+                        {busy === 'titles' ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} Suggest with AI
+                      </Button>
+                    </div>
+                    <Input value={doc.title} onChange={(e) => change({ title: e.target.value })} placeholder="Hook title shown on top" />
+                    {titles.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {titles.map((t) => (
+                          <button key={t} onClick={() => change({ title: t }, 'ai-title')}
+                            className={cn('rounded-full border px-2.5 py-1 text-xs cursor-pointer',
+                              doc.title === t ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>{t}</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 border-t border-line pt-4">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold">Why the AI picked it</span>
+                      {clip.score != null && <Badge tone={clip.score >= 80 ? 'good' : clip.score >= 60 ? 'accent' : 'neutral'}>score {clip.score}</Badge>}
+                    </div>
+                    <p className="text-xs text-muted">{clip.why || '—'}</p>
+                  </div>
+                  {!!clip.checks?.length && <div className="space-y-1.5 border-t border-line pt-4">
+                    <span className="text-xs font-semibold">Campaign rules</span>
+                    <RuleChecks checks={clip.checks} />
+                  </div>}
+                  {clip.status === 'failed' && (
+                    <div className="space-y-2 border-t border-line pt-4 text-xs text-bad">
+                      <div className="flex items-center gap-1.5"><AlertTriangle size={13} /> {clip.error || 'This clip failed to render.'}</div>
+                      <Button size="sm" disabled={!!busy} onClick={() => act('render', async () => { await save(); await api.editClip(clipId, { render: true }) })}>Try again</Button>
+                    </div>
+                  )}
+                  <p className="border-t border-line pt-4 text-[11px] text-muted">Trim with the bar under the preview. Shortcuts: A approve · R reject · ← → previous / next · Ctrl+Z undo</p>
+                </>}
+                {tab === 'style' && <>
+                  <StylePanel style={doc.style} onChange={(s) => change({ style: s })} presets={presets} fonts={fonts} />
+                  <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+                    <Button size="sm" disabled={!!busy} onClick={applyEverywhere} title="Use this look for every clip, including future ones">
+                      {busy === 'apply' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Apply to all clips in this {look.campaign_id ? 'campaign' : 'project'}
+                    </Button>
+                    {Object.keys(look.own_style).length > 0 && (
+                      <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => act('reset-style', async () => { await save(); await api.editClip(clipId, { reset_style: true }); await reloadLook() })}>
+                        <RotateCcw size={13} /> Use the {look.campaign_id ? 'campaign' : 'default'} style
+                      </Button>
+                    )}
+                  </div>
+                </>}
+                {tab === 'captions' && <>
+                  <Button size="sm" variant="primary" disabled={!!busy || !doc.lines.length} onClick={cleanCaptions}
+                    title="The AI fixes misheard words, names and punctuation. Undo brings the old lines back.">
+                    {busy === 'clean' ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />} Fix captions with AI
+                  </Button>
+                  <CaptionsPanel lines={doc.lines} onChange={(l) => change({ lines: l })} edited={look.edited}
+                    onReset={() => act('reset-captions', async () => { await save(); await api.editClip(clipId, { reset_captions: true }); await reloadLook() })} />
+                </>}
+                {tab === 'layout' && job && (
+                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={doc.start + 1} layout={doc.layout}
+                    channel={look.channel} onChange={(l) => change({ layout: l })} />
+                )}
+                {tab === 'images' && (
+                  <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}
+                    onSelect={setSelOverlay} clipLength={doc.end - doc.start} />
+                )}
+                {tab === 'post' && <PostPanel api={api} clip={clip} />}
+              </>}
+            </div>
+          </div>
+
+          {/* preview + trim */}
+          <div className="flex flex-col items-center gap-4">
+            {doc && look && job ? (
+              <>
+                <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={logoVersion} width={width}
+                  start={doc.start} end={doc.end} title={doc.title} look={look} style={doc.style} captions={doc.lines}
+                  layout={doc.layout} overlays={doc.overlays}
+                  onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
+                  selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} />
+                {doc.layout.mode === 'face' && <p className="-mt-2 text-[11px] text-muted">Face follow is shown centred here and applied when the clip is exported.</p>}
+                <div className="w-full max-w-xl">
+                  <TrimBar start={doc.start} end={doc.end} duration={job.duration ?? 0} segments={segments.length ? segments : undefined}
+                    onChange={(s, e) => change({ start: s, end: e }, 'trim')} />
+                </div>
+              </>
+            ) : (
+              <div className="grid aspect-[9/16] place-items-center rounded-xl border border-line bg-black" style={{ width }}>
+                <Loader2 size={18} className="animate-spin text-muted" />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* the original video: only when you want it */}
+      {clip && job && (
+        <div className="rounded-xl border border-line bg-panel">
+          <button onClick={() => setSource(!source)} className="flex w-full items-center gap-2 px-4 py-3 text-sm cursor-pointer hover:bg-panel-2/50">
+            <Film size={15} className="text-muted" /> {source ? 'Hide' : 'Show'} the original video
+            <span className="text-xs text-muted">· look around, drag a new range, or ask for more clips</span>
+            <span className="ml-auto text-muted">{source ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</span>
+          </button>
+          {source && (
+            <div className="space-y-3 border-t border-line p-4">
+              <div className="mx-auto max-w-3xl overflow-hidden rounded-lg bg-black">
+                <video ref={srcVideo} src={api.sourceUrl(job.id)} controls className="aspect-video w-full"
+                  onTimeUpdate={(e) => setPlayhead(e.currentTarget.currentTime)} />
+              </div>
+              {(job.duration ?? 0) > 0 && doc && (
+                <Timeline duration={job.duration!} segments={segments} clips={timelineClips} selectedId={clipId}
+                  draft={{ start: doc.start, end: doc.end }} playhead={playhead}
+                  onSelect={(id) => { if (id !== clipId) onOpen(id, list.includes(id) ? list : [...list, id]) }}
+                  onDraft={(s, e) => change({ start: s, end: e }, 'trim')}
+                  onSeek={(t) => { if (srcVideo.current) srcVideo.current.currentTime = t; setPlayhead(t) }}
+                  onCreate={(s, e) => act('add', async () => { const c = await api.addClip(job.id, s, e); onOpen(c.id, [...list, c.id]) })} />
+              )}
+              <div className="flex items-center gap-2">
+                <Input type="number" min={1} max={10} value={more} onChange={(e) => setMore(Number(e.target.value))} className="h-8 w-16" />
+                <Button size="sm" disabled={ACTIVE.includes(job.status) || !!busy} onClick={() => act('more', () => api.pickMore(job.id, more))}
+                  title="Ask the AI for more clips from this video, avoiding the ones you already have">
+                  {ACTIVE.includes(job.status) ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} Pick more clips
+                </Button>
+                <span className="text-xs text-muted">{ACTIVE.includes(job.status) ? job.message : 'New clips appear in the grid when they are ready. Drag on the timeline to make your own.'}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
