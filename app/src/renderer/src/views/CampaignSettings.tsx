@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
+import { CampaignPostingCard } from '@/components/Posting'
 import { Input, Label, Select, Textarea } from '@/components/ui/field'
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i
@@ -301,6 +302,7 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
       </Card>
 
       <LogoCard api={api} campaign={campaign} rules={rules} setRules={setRules} />
+      <CampaignPostingCard api={api} campaign={campaign} />
 
       <div className="flex justify-end pb-4">
         <Button variant="danger" onClick={onDelete}><Trash2 size={15} /> Delete campaign</Button>

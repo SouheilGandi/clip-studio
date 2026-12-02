@@ -9,6 +9,7 @@ export interface AppConfig {
   pythonPath: string
   backendDir: string
   port: number
+  autostartSet?: boolean // "start with Windows" was turned on once by default
 }
 
 const configFile = (): string => join(app.getPath('userData'), 'app-config.json')
@@ -39,7 +40,8 @@ export function loadConfig(): AppConfig {
     return {
       pythonPath: saved.pythonPath || defaults.pythonPath,
       backendDir: saved.backendDir || defaults.backendDir,
-      port: saved.port || defaults.port
+      port: saved.port || defaults.port,
+      autostartSet: !!saved.autostartSet
     }
   } catch {
     return defaults
