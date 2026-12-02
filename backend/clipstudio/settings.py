@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -26,14 +27,33 @@ def _old_homes() -> list[Path]:
 
 
 def _migrate(home: Path, old: list[Path]) -> None:
-    """First run in the new folder: copy over the most recently used old data folder."""
+    """First run in the new folder: copy over the old data folder with the most work in it."""
     if (home / "clipstudio.db").exists():
         return
     found = [d for d in old if (d / "clipstudio.db").is_file()]
     if not found:
         return
-    newest = max(found, key=lambda d: (d / "clipstudio.db").stat().st_mtime)
-    shutil.copytree(newest, home, dirs_exist_ok=True)
+    best = max(found, key=lambda d: (_richness(d / "clipstudio.db"), (d / "clipstudio.db").stat().st_mtime))
+    shutil.copytree(best, home, dirs_exist_ok=True)
+
+
+def _richness(db: Path) -> tuple[int, int]:
+    """(campaigns, clips) in a database, so the copy with the real work wins even if the
+    other one was opened more recently."""
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            n = []
+            for t in ("campaigns", "clips"):
+                try:
+                    n.append(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                except sqlite3.Error:
+                    n.append(0)
+            return n[0], n[1]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return 0, 0
 
 
 def app_home() -> Path:
