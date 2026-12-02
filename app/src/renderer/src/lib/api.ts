@@ -80,7 +80,13 @@ export interface Clip {
   error: string | null
   score: number | null
   updated_at?: number
+  checks?: RuleCheck[]
+  post?: PostTexts | null
+  exported_at?: number | null
 }
+
+export interface RuleCheck { rule: string; ok: boolean; detail: string }
+export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string }
 
 /** Best AI score first; clips without a score keep their original order at the end. */
 export function byScore(a: Clip, b: Clip) {
@@ -153,6 +159,8 @@ export interface Settings {
   min_len: number
   max_len: number
   parallel_jobs: number
+  export_dir: string
+  cleanup_days: number
   render: RenderOptions
 }
 
@@ -221,6 +229,12 @@ export class Api {
     this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
+  setPost = (clipId: number, post: PostTexts) =>
+    this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })
+  writePosts = (jobId: number, clipIds?: number[]) =>
+    this.req<{ written: number }>(`/jobs/${jobId}/post-texts`, { method: 'POST', body: JSON.stringify({ clip_ids: clipIds ?? null }) })
+  exportClips = (target: { campaign_id?: number | null; job_id?: number }) =>
+    this.req<{ folder: string; count: number; posts_failed: number }>('/export', { method: 'POST', body: JSON.stringify(target) })
   look = (clipId: number) => this.req<ClipLook>(`/clips/${clipId}/look`)
   applyStyle = (clipId: number) => this.req<{ rerendering: number }>(`/clips/${clipId}/apply-style`, { method: 'POST' })
   styles = () => this.req<{ default: CaptionStyle; presets: StylePreset[] }>('/styles')
