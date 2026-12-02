@@ -72,6 +72,82 @@ def parse_posts(raw: str, ids: list[int]) -> dict[int, dict]:
     return out
 
 
+TITLES_PROMPT = """Suggest 3 different hook titles for a short vertical clip (TikTok / Reels / Shorts).
+The title sits on top of the video in the first seconds and must make people stay.
+- max 7 words each, no hashtags, no emojis, no quotes around them
+- each one a different angle (curiosity, bold claim, question...)
+- never promise something the clip does not deliver
+Write in {language}.
+{rules}
+Current title: {current}
+What is said in the clip:
+{text}
+
+Reply with ONLY a JSON array of 3 strings."""
+
+CLEAN_PROMPT = """These are the on-screen subtitle lines of a short clip, made by automatic transcription.
+Fix transcription mistakes (wrong or misheard words, names, brands), spelling and punctuation.
+Keep the same language, the same meaning and roughly the same words: do NOT rewrite or summarize.
+Keep EXACTLY {n} lines in the same order: line i stays line i (the timing is fixed).
+{rules}
+Reply with ONLY a JSON array of {n} strings.
+
+LINES:
+{lines}"""
+
+
+def _lang(rules: dict, language: str | None) -> str:
+    return {"en": "English", "fr": "French", "ar": "Arabic", "es": "Spanish"}.get(
+        (normalize_rules(rules)["language"] or language or "").lower(), "the same language as the clip")
+
+
+def _json_array(raw: str) -> list:
+    a, b = raw.find("["), raw.rfind("]")
+    if a < 0 or b <= a:
+        raise ValueError("no JSON array in the AI answer")
+    data = json.loads(raw[a:b + 1])
+    if not isinstance(data, list):
+        raise ValueError("the AI answer is not a list")
+    return data
+
+
+def titles_prompt(clip: dict, segs, rules: dict, language: str | None) -> str:
+    r = normalize_rules(rules)
+    lines = []
+    if r["banned"]:
+        lines.append("Never mention: " + "; ".join(r["banned"]))
+    lines += r["other_rules"][:6]
+    return TITLES_PROMPT.format(language=_lang(rules, language),
+                                rules=("Campaign rules: " + " | ".join(lines)) if lines else "",
+                                current=clip.get("title") or "-",
+                                text=clip_text(segs, clip["start"], clip["end"])[:2000] or "(no speech)")
+
+
+def parse_titles(raw: str) -> list[str]:
+    out = [re.sub(r"\s+", " ", str(x)).strip().strip('"').strip()[:80] for x in _json_array(raw)]
+    out = [x for x in out if x][:3]
+    if not out:
+        raise ValueError("the AI answer had no titles")
+    return out
+
+
+def clean_prompt(lines: list[dict], rules: dict) -> str:
+    r = normalize_rules(rules)
+    names = r["required_mentions"]
+    hint = ("Names that may appear and must be spelled like this: " + ", ".join(names)) if names else ""
+    return CLEAN_PROMPT.format(n=len(lines), rules=hint,
+                               lines="\n".join(f"{i + 1}. {l['text']}" for i, l in enumerate(lines)))
+
+
+def parse_clean(raw: str, lines: list[dict]) -> list[dict]:
+    texts = _json_array(raw)
+    if len(texts) != len(lines):
+        raise ValueError(f"the AI returned {len(texts)} lines instead of {len(lines)}")
+    return [{"s": l["s"], "e": l["e"],
+             "text": re.sub(r"^\d+\.\s*", "", str(t)).strip()[:300] or l["text"]}
+            for l, t in zip(lines, texts)]
+
+
 def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOptions, has_logo: bool) -> list[dict]:
     """[{rule, ok, detail}] for one clip against its campaign rules. Empty without a campaign."""
     if rules is None:
