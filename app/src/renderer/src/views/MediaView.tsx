@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ChevronRight, Clapperboard, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
 import { ACTIVE, Api, Campaign, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
+import { toast } from '@/lib/toast'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
@@ -21,45 +23,92 @@ function ScorePill({ score }: { score?: number | null }) {
   return <span className={cn('rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums', tone)} title="Best AI score">{score}</span>
 }
 
-function CampaignCard({ api, campaign, jobs, onOpen, onDelete }: {
-  api: Api; campaign: Campaign | null; jobs: Job[]; onOpen: () => void; onDelete?: () => void
+function CampaignCard({ api, campaign, jobs, tick, onOpen, onDelete }: {
+  api: Api; campaign: Campaign | null; jobs: Job[]; tick: number; onOpen: () => void; onDelete?: () => void
 }) {
-  const clips = jobs.reduce((n, j) => n + (j.clip_counts?.total ?? 0), 0)
+  const [top, setTop] = useState<Clip[] | null>(null)
+  const cid = campaign?.id ?? null
+  useEffect(() => {
+    api.campaignClips(cid).then((c) => setTop(c.filter((x) => x.path && x.status !== 'rejected').slice(0, 3))).catch(() => setTop([]))
+  }, [api, cid, tick, jobs.length])
   const toReview = jobs.reduce((n, j) => n + (j.clip_counts?.ready ?? 0), 0)
+  const approved = jobs.reduce((n, j) => n + (j.clip_counts?.approved ?? 0), 0)
+  const clips = jobs.reduce((n, j) => n + (j.clip_counts?.total ?? 0), 0)
   const running = jobs.some((j) => ACTIVE.includes(j.status) || j.status === 'queued')
   return (
-    <button onClick={onOpen} className="group text-left cursor-pointer">
-      <Card className="h-full transition-colors group-hover:border-ink/30">
-        <CardBody className="flex h-full flex-col gap-3">
-          <div className="flex items-start gap-3">
-            <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-panel-2">
-              {campaign?.logo_path
-                ? <img src={api.logoUrl(campaign.id, campaign.updated_at)} className="h-full w-full object-contain p-1" alt="" />
-                : campaign ? <Megaphone size={18} className="text-muted" /> : <Inbox size={18} className="text-muted" />}
+    <div role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => e.key === 'Enter' && onOpen()}
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left transition-colors hover:border-ink/30">
+      <div className="grid grid-cols-3 gap-1 bg-black/40 p-1">
+        {top === null ? [0, 1, 2].map((i) => <Skeleton key={i} className="aspect-[9/16] rounded-md" />)
+          : [0, 1, 2].map((i) => top[i] ? (
+            <div key={i} className="relative aspect-[9/16] overflow-hidden rounded-md bg-panel-2">
+              <img src={api.thumbUrl(top[i].id, top[i].updated_at)} loading="lazy" alt="" className="h-full w-full object-cover" />
+              {top[i].score != null && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-bold tabular-nums text-white">{top[i].score}</span>}
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium">{campaign?.name ?? 'No campaign'}</div>
-              <div className="line-clamp-2 text-xs text-muted">
-                {campaign ? campaign.rules.summary || (campaign.rules_text ? 'Rules saved' : 'No rules yet') : 'Videos not tied to a campaign'}
-              </div>
+          ) : <div key={i} className="aspect-[9/16] rounded-md bg-panel-2/60" />)}
+      </div>
+      <div className="flex flex-1 flex-col gap-3 p-4">
+        <div className="flex items-start gap-3">
+          <div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-lg bg-panel-2">
+            {campaign?.logo_path
+              ? <img src={api.logoUrl(campaign.id, campaign.updated_at)} className="h-full w-full object-contain p-1" alt="" />
+              : campaign ? <Megaphone size={17} className="text-muted" /> : <Inbox size={17} className="text-muted" />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-semibold">{campaign?.name ?? 'No campaign'}</div>
+            <div className="line-clamp-1 text-xs text-muted">
+              {campaign ? campaign.rules.summary || (campaign.rules_text ? 'Rules saved' : 'No rules yet') : 'Videos not tied to a campaign'}
             </div>
-            {onDelete && (
-              <span role="button" title="Delete campaign" onClick={(e) => { e.stopPropagation(); onDelete() }}
-                className="rounded-md p-1 text-muted opacity-0 transition-opacity hover:bg-bad/15 hover:text-bad group-hover:opacity-100">
-                <Trash2 size={15} />
-              </span>
-            )}
-            <ChevronRight size={16} className="mt-1 text-muted group-hover:text-ink" />
           </div>
-          <div className="mt-auto flex flex-wrap items-center gap-2 text-[11px] text-muted">
-            <span>{jobs.length} project{jobs.length === 1 ? '' : 's'}</span>
-            <span>· {clips} clips</span>
-            {toReview > 0 && <span className="text-accent">· {toReview} to review</span>}
-            {running && <Loader2 size={11} className="animate-spin text-accent" />}
+          {onDelete && (
+            <button title="Delete campaign" onClick={(e) => { e.stopPropagation(); onDelete() }}
+              className="rounded-md p-1 text-muted opacity-0 transition-opacity hover:bg-bad/15 hover:text-bad group-hover:opacity-100 cursor-pointer">
+              <Trash2 size={15} />
+            </button>
+          )}
+        </div>
+        <div className="mt-auto flex flex-wrap items-center gap-1.5 text-[11px]">
+          {toReview > 0 && <span className="rounded-full bg-accent/15 px-2 py-0.5 font-medium text-accent">{toReview} to review</span>}
+          {approved > 0 && <span className="rounded-full bg-good/15 px-2 py-0.5 font-medium text-good">{approved} approved</span>}
+          <span className="text-muted">{jobs.length} video{jobs.length === 1 ? '' : 's'} · {clips} clips</span>
+          {running && <span className="flex items-center gap-1 text-accent"><Loader2 size={11} className="animate-spin" /> working</span>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function NewCampaignCard({ onCreate }: { onCreate: (name: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    if (!name.trim()) return
+    setBusy(true)
+    try { await onCreate(name.trim()); setName(''); setOpen(false) } finally { setBusy(false) }
+  }
+  return (
+    <div className="grid min-h-[260px] place-items-center rounded-2xl border-2 border-dashed border-line p-6 transition-colors hover:border-ink/30">
+      {open ? (
+        <div className="w-full space-y-2">
+          <div className="text-sm font-medium">New campaign</div>
+          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Campaign name"
+            onKeyDown={(e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') setOpen(false) }} />
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" disabled={!name.trim() || busy} onClick={go}>
+              {busy ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Create
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
           </div>
-        </CardBody>
-      </Card>
-    </button>
+          <p className="text-[11px] text-muted">Next you can paste its rules and add its logo.</p>
+        </div>
+      ) : (
+        <button onClick={() => setOpen(true)} className="flex flex-col items-center gap-2 text-sm text-muted hover:text-ink cursor-pointer">
+          <span className="grid h-11 w-11 place-items-center rounded-full bg-panel-2"><Plus size={20} /></span>
+          New campaign
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -101,14 +150,12 @@ function ProjectRow({ job, campaigns, onOpen, onMove }: {
 
 export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[]; campaigns: Campaign[]; tick: number }) {
   const [place, setPlace] = useState<Place>({ kind: 'home' })
-  const [newName, setNewName] = useState('')
   const [tab, setTab] = useState<'clips' | 'videos' | 'settings'>('clips')
   const [gridTab, setGridTab] = useState<GridTab>('review')
   const [video, setVideo] = useState<number | null>(null)
   const [clips, setClips] = useState<Clip[]>([])
   const [clipsTick, setClipsTick] = useState(0)
   const openCampaign = place.kind === 'campaign' ? place.id : place.kind === 'clip' ? place.campaignId : undefined
-  const [err, setErr] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Campaign | null>(null)
 
   const byCampaign = useMemo(() => {
@@ -129,15 +176,13 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
   }, [api, openCampaign, tick, clipsTick, jobs.length])
   useEffect(() => { setVideo(null); setGridTab('review') }, [openCampaign])
 
-  async function create() {
-    setErr(null)
+  async function create(name: string) {
     try {
-      const c = await api.addCampaign(newName.trim())
-      setNewName('')
+      const c = await api.addCampaign(name)
       setTab('settings')
       setPlace({ kind: 'campaign', id: c.id })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      toast.error(e)
     }
   }
 
@@ -165,10 +210,10 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       <div className="space-y-4 pb-6">
         <div className="flex items-center gap-3">
           <button onClick={() => setPlace({ kind: 'home' })} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink cursor-pointer">
-            <ArrowLeft size={15} /> All campaigns
+            <ArrowLeft size={15} /> Campaigns
           </button>
           <span className="text-muted">/</span>
-          <span className="font-medium">{camp?.name ?? 'No campaign'}</span>
+          <span className="text-lg font-semibold">{camp?.name ?? 'No campaign'}</span>
           <div className="ml-auto"><ExportButton api={api} campaignId={camp?.id ?? null} /></div>
           {camp && (
             <Button size="sm" variant="ghost" className="text-muted hover:text-bad" title="Delete campaign" onClick={() => setDeleting(camp)}>
@@ -197,7 +242,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
             {projects.map((j) => (
               <ProjectRow key={j.id} job={j} campaigns={campaigns}
                 onOpen={() => { setVideo(j.id); setTab('clips') }}
-                onMove={(cid) => api.moveJob(j.id, cid).catch((e) => setErr(String(e)))} />
+                onMove={(cid) => api.moveJob(j.id, cid).then(() => toast('Video moved')).catch(toast.error)} />
             ))}
           </div>
         ) : (
@@ -205,7 +250,6 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
             No projects yet. Pick this campaign on the Upload screen and add videos.
           </CardBody></Card>
         )}
-        {err && <p className="text-xs text-bad">{err}</p>}
         {dialog}
       </div>
     )
@@ -214,21 +258,20 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
   const unassigned = byCampaign.get(null) ?? []
   return (
     <div className="space-y-5 pb-6">
-      <div className="flex gap-2">
-        <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New campaign name"
-          onKeyDown={(e) => e.key === 'Enter' && newName.trim() && create()} className="max-w-sm" />
-        <Button variant="primary" disabled={!newName.trim()} onClick={create}><Plus size={16} /> New campaign</Button>
+      <div>
+        <h1 className="text-lg font-semibold">Campaigns</h1>
+        <p className="text-xs text-muted">Open a campaign to review its clips, best first.</p>
       </div>
-      {err && <p className="text-xs text-bad">{err}</p>}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-4">
         {campaigns.map((c) => (
-          <CampaignCard key={c.id} api={api} campaign={c} jobs={byCampaign.get(c.id) ?? []}
+          <CampaignCard key={c.id} api={api} campaign={c} jobs={byCampaign.get(c.id) ?? []} tick={tick}
             onOpen={() => { setTab('clips'); setPlace({ kind: 'campaign', id: c.id }) }}
             onDelete={() => setDeleting(c)} />
         ))}
         {(unassigned.length > 0 || campaigns.length === 0) && (
-          <CampaignCard api={api} campaign={null} jobs={unassigned} onOpen={() => { setTab('clips'); setPlace({ kind: 'campaign', id: null }) }} />
+          <CampaignCard api={api} campaign={null} jobs={unassigned} tick={tick} onOpen={() => { setTab('clips'); setPlace({ kind: 'campaign', id: null }) }} />
         )}
+        <NewCampaignCard onCreate={create} />
       </div>
       {dialog}
     </div>

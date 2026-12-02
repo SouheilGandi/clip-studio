@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckSquare, FolderOpen, Loader2, PackageCheck, RotateCcw, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, CheckSquare, Loader2, PackageCheck, RotateCcw, Square, X } from 'lucide-react'
 import { ACTIVE, Api, byScore, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
+import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 
 export type GridTab = 'review' | 'approved' | 'rejected' | 'all'
@@ -112,7 +113,6 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
 }) {
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState<string | null>(null)
-  const [msg, setMsg] = useState<{ text: string; folder?: string; bad?: boolean } | null>(null)
 
   const inVideo = useMemo(() => clips.filter((c) => video == null || c.job_id === video), [clips, video])
   const shown = useMemo(() => inVideo.filter(TABS.find((t) => t.id === tab)!.match).sort(byScore), [inVideo, tab])
@@ -125,18 +125,20 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
   const toggle = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   async function bulk(kind: 'approve' | 'reject' | 'reset' | 'export') {
-    setBusy(kind); setMsg(null)
+    setBusy(kind)
     try {
       if (kind === 'export') {
         const r = await api.exportClips({ campaign_id: campaignId, clip_ids: pickedIds })
-        setMsg({ text: `${r.count} clip${r.count === 1 ? '' : 's'} exported${r.posts_failed ? ' (post texts failed)' : ''}`, folder: r.folder })
+        toast(`${r.count} clip${r.count === 1 ? '' : 's'} exported${r.posts_failed ? ' (post texts failed, write them in the Post tab)' : ''}`,
+          { action: { label: 'Open folder', run: () => window.desktop.openPath(r.folder) } })
       } else {
         for (const id of pickedIds) await api.review(id, kind).catch(() => {})
+        toast(`${pickedIds.length} clip${pickedIds.length === 1 ? '' : 's'} ${kind === 'approve' ? 'approved' : kind === 'reject' ? 'rejected' : 'back to review'}`)
       }
       setPicked(new Set())
       onChanged()
     } catch (e) {
-      setMsg({ text: e instanceof Error ? e.message : String(e), bad: true })
+      toast.error(e)
     } finally {
       setBusy(null)
     }
@@ -186,13 +188,6 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
       ) : (
         <div className="rounded-xl border border-line py-16 text-center text-sm text-muted">
           {clips.length ? `No clips in "${TABS.find((t) => t.id === tab)!.label}".` : 'No clips yet. Pick this campaign on the Upload screen and add videos.'}
-        </div>
-      )}
-
-      {msg && (
-        <div className={cn('flex items-center gap-3 text-sm', msg.bad ? 'text-bad' : 'text-good')}>
-          {msg.text}
-          {msg.folder && <button className="flex items-center gap-1 text-ink underline cursor-pointer" onClick={() => window.desktop.openPath(msg.folder!)}><FolderOpen size={13} /> Open folder</button>}
         </div>
       )}
 

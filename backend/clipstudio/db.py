@@ -126,12 +126,18 @@ class DB:
                 "SUM(status='approved') AS approved, SUM(status='rejected') AS rejected, "
                 "MAX(score) AS best_score "
                 "FROM clips GROUP BY job_id").fetchall()}
+            # best rendered clip of each project, for its thumbnail in the queue
+            best = {}
+            for r in self.conn.execute("SELECT job_id, id FROM clips WHERE path IS NOT NULL "
+                                       "ORDER BY job_id, COALESCE(score, -1) DESC, idx").fetchall():
+                best.setdefault(r["job_id"], r["id"])
         out = []
         for r in rows:
             j = self._job(r)
             c = counts.get(j["id"], {})
             j["clip_counts"] = {k: int(c.get(k) or 0) for k in ("total", "ready", "approved", "rejected")}
             j["best_score"] = c.get("best_score")
+            j["best_clip_id"] = best.get(j["id"])
             out.append(j)
         return out
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, FileText, ImagePlus, Loader2, Save, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { AlertTriangle, CloudCheck, FileText, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
 import { Api, Campaign, CampaignRules, LogoPos } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select, Textarea } from '@/components/ui/field'
@@ -76,7 +77,11 @@ function LogoCard({ api, campaign, rules, setRules }: {
         const f = Array.from(e.dataTransfer.files).find((x) => IMAGE_EXT.test(x.name))
         if (f) upload(window.desktop.pathForFile(f)); else setErr('Drop a PNG, JPG or WEBP image')
       }}>
-      <CardHeader><CardTitle className="flex items-center gap-2"><ImagePlus size={16} /> Logo</CardTitle></CardHeader>
+      <CardHeader className="flex items-center gap-3">
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-bold text-accent">3</span>
+        <CardTitle>Logo</CardTitle>
+        <span className="ml-auto text-xs text-muted">Shown on every clip of this campaign</span>
+      </CardHeader>
       <CardBody className="grid grid-cols-[120px_1fr] gap-5">
         <div className="relative aspect-[9/16] overflow-hidden rounded-lg border border-line bg-gradient-to-b from-panel-2 to-black">
           <div className="absolute inset-x-[12%] top-[14%] rounded bg-white/90 py-0.5 text-center text-[7px] font-bold text-black">HOOK TITLE</div>
@@ -141,15 +146,13 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
   const [rules, setRules] = useState<CampaignRules>(campaign.rules)
   const [pdf, setPdf] = useState('')
   const [reading, setReading] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [saving, setSaving] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [fromAi, setFromAi] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
 
   // a different campaign was opened: reset the form
   useEffect(() => {
     setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules)
-    setPdf(''); setFromAi(false); setErr(null)
+    setPdf(''); setFromAi(false); setSaving('idle')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaign.id])
 
@@ -157,7 +160,6 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
   const set = <K extends keyof CampaignRules>(k: K, v: CampaignRules[K]) => setRules({ ...rules, [k]: v })
 
   async function read() {
-    setErr(null)
     setReading(true)
     try {
       const r = await api.readRules(campaign.id, rulesText, pdf)
@@ -166,36 +168,47 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
       setRulesText(r.rules_text)
       setPdf('')
       setFromAi(true)
+      toast('The AI read the rules. Check step 2: it is saved already, change anything that looks wrong.')
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      toast.error(e)
     } finally {
       setReading(false)
     }
   }
 
-  async function save() {
-    setErr(null)
-    setSaving(true)
-    try {
-      const c = await api.editCampaign(campaign.id, { name: name.trim() || campaign.name, rules_text: rulesText, rules })
-      setRules(c.rules)
-      setFromAi(false)
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setSaving(false)
-    }
-  }
+  // saved by itself a moment after each change, like the clip editor
+  useEffect(() => {
+    if (!dirty) return
+    const t = setTimeout(async () => {
+      setSaving('saving')
+      try {
+        await api.editCampaign(campaign.id, { name: name.trim() || campaign.name, rules_text: rulesText, rules })
+        setSaving('saved')
+      } catch (e) {
+        setSaving('idle')
+        toast.error(e)
+      }
+    }, 800)
+    return () => clearTimeout(t)
+  }, [name, rulesText, rules]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const Step = ({ n, title, hint }: { n: number; title: string; hint?: string }) => (
+    <CardHeader className="flex items-center gap-3">
+      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-bold text-accent">{n}</span>
+      <CardTitle>{title}</CardTitle>
+      {hint && <span className="ml-auto text-xs text-muted">{hint}</span>}
+    </CardHeader>
+  )
 
   return (
     <div className="space-y-4">
+      <div className="flex items-center justify-end text-xs text-muted">
+        {saving === 'saving' ? <span className="flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" /> Saving…</span>
+          : saving === 'saved' ? <span className="flex items-center gap-1.5"><CloudCheck size={13} className="text-good" /> Saved. New clips use it.</span>
+          : 'Changes save by themselves'}
+      </div>
       <Card>
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle className="flex items-center gap-2"><FileText size={16} /> Rules</CardTitle>
-          <span className="text-xs text-muted">Paste them or attach the PDF, then let the AI read them</span>
-        </CardHeader>
+        <Step n={1} title="Paste the rules" hint="Paste them or attach the PDF, then let the AI read them" />
         <CardBody className="space-y-3">
           <div>
             <Label>Campaign name</Label>
@@ -217,10 +230,7 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
       </Card>
 
       <Card className={cn(fromAi && 'border-accent/50')}>
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle>Settings from the rules</CardTitle>
-          {fromAi && <span className="text-xs text-accent">Filled by the AI: check them, then save</span>}
-        </CardHeader>
+        <Step n={2} title="Check what the AI read" hint={fromAi ? 'Just filled by the AI: check each field' : 'Clips follow these settings'} />
         <CardBody className="space-y-4">
           <div>
             <Label>Summary</Label>
@@ -292,15 +302,8 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
 
       <LogoCard api={api} campaign={campaign} rules={rules} setRules={setRules} />
 
-      {err && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{err}</div>}
-      <div className="sticky bottom-0 flex items-center gap-2 border-t border-line bg-bg/90 py-3 backdrop-blur">
-        <Button variant="primary" disabled={!dirty || saving} onClick={save}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save campaign
-        </Button>
-        {dirty && <Button variant="ghost" onClick={() => { setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules); setFromAi(false) }}>
-          <Undo2 size={15} /> Undo changes</Button>}
-        {saved && <span className="text-xs text-good">Saved. New clips and re-renders use it.</span>}
-        <Button variant="danger" className="ml-auto" onClick={onDelete}><Trash2 size={15} /> Delete campaign</Button>
+      <div className="flex justify-end pb-4">
+        <Button variant="danger" onClick={onDelete}><Trash2 size={15} /> Delete campaign</Button>
       </div>
     </div>
   )
