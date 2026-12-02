@@ -41,6 +41,8 @@ def defaults() -> dict:
         "min_len": 20,
         "max_len": 60,
         "parallel_jobs": 2,
+        "export_dir": "",            # empty = <work_dir>/exports
+        "cleanup_days": 7,           # delete source videos this many days after export (0 = never)
         "render": asdict(RenderOptions()),
     }
 
