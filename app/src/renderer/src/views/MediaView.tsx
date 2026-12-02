@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/field'
 import { CampaignSettings } from '@/views/CampaignSettings'
+import { ExportButton } from '@/components/Publish'
 import { DeleteCampaignDialog } from '@/components/DeleteCampaignDialog'
 import { ReviewView } from '@/views/ReviewView'
 
@@ -159,8 +160,9 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
           </button>
           <span className="text-muted">/</span>
           <span className="font-medium">{camp?.name ?? 'No campaign'}</span>
+          <div className="ml-auto"><ExportButton api={api} campaignId={camp?.id ?? null} /></div>
           {camp && (
-            <Button size="sm" variant="ghost" className="ml-auto text-muted hover:text-bad" title="Delete campaign" onClick={() => setDeleting(camp)}>
+            <Button size="sm" variant="ghost" className="text-muted hover:text-bad" title="Delete campaign" onClick={() => setDeleting(camp)}>
               <Trash2 size={14} /> Delete
             </Button>
           )}
