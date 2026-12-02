@@ -19,3 +19,7 @@ html, body, #root { height: 100%; }
 body { @apply bg-bg text-ink font-sans antialiased; margin: 0; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 8px; }
+
+/* live preview: spoken word pop, same feel as the render's \t scale */
+@keyframes cs-pop { from { transform: scale(1.18); } to { transform: scale(1); } }
+.cs-pop { animation: cs-pop 90ms ease-out; }
