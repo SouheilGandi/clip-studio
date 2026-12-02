@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS clips (
   updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS clips_job ON clips(job_id);
+CREATE TABLE IF NOT EXISTS layouts (
+  key TEXT PRIMARY KEY,             -- "channel:<name>", "campaign:<id>" or "job:<id>"
+  cam TEXT NOT NULL,
+  split REAL NOT NULL DEFAULT 0.4,
+  updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS campaigns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -55,13 +61,17 @@ MIGRATIONS = [
     ("clips", "score", "INTEGER"),
     ("clips", "style", "TEXT"),      # JSON: this clip's own caption/title style (partial)
     ("clips", "captions", "TEXT"),   # JSON: caption lines you edited [{s, e, text}]
+    ("clips", "layout", "TEXT"),     # JSON: {mode, cam, split} for this clip
+    ("clips", "overlays", "TEXT"),   # JSON: images on this clip [{file, x, y, w, opacity, s, e}]
+    ("jobs", "channel", "TEXT"),     # uploader / streamer, to remember their webcam box
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
-              "provider", "duration", "error", "campaign_id"}
-CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions"}
-JSON_CLIP_FIELDS = ("style", "captions")
+              "provider", "duration", "error", "campaign_id", "channel"}
+CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
+               "layout", "overlays"}
+JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
 
 
@@ -257,3 +267,21 @@ class DB:
         d = dict(r)
         d["rules"] = json.loads(d.get("rules") or "{}")
         return d
+
+    # remembered webcam boxes (split screen)
+    def save_layout(self, key: str, cam: dict, split: float) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO layouts(key, cam, split, updated_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET cam = excluded.cam, split = excluded.split, "
+                "updated_at = excluded.updated_at", (key, json.dumps(cam), split, time.time()))
+            self.conn.commit()
+
+    def layout(self, *keys: str) -> dict | None:
+        """First remembered layout among keys (most specific first)."""
+        with self._lock:
+            for k in keys:
+                r = self.conn.execute("SELECT cam, split FROM layouts WHERE key = ?", (k,)).fetchone()
+                if r:
+                    return {"cam": json.loads(r[0]), "split": r[1], "key": k}
+        return None

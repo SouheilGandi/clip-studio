@@ -1,0 +1,67 @@
+import subprocess
+import time
+
+from fastapi.testclient import TestClient
+
+from clipstudio import api, engine
+from clipstudio.ai import router
+
+
+def _wait_clips(client, jid, timeout=90):
+    end = time.time() + timeout
+    while time.time() < end:
+        clips = client.get(f"/jobs/{jid}").json()["clips"]
+        if clips and all(c["status"] not in ("rendering", "pending") for c in clips):
+            return clips
+        time.sleep(0.3)
+    raise AssertionError("clips stuck")
+
+
+def _pixel(path, x, y, t=1.0):
+    px = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+                         "-vf", f"crop=4:4:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                        capture_output=True, check=True).stdout
+    return px[0], px[1], px[2]
+
+
+def test_split_layout_overlays_and_remembered_cam(tmp_path, sample_video, monkeypatch):
+    from conftest import FAKE_SEGS
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
+                        '[{"start": 1, "end": 6, "title": "", "score": 50}]')
+    img = tmp_path / "sticker.png"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:size=200x200",
+                    "-frames:v", "1", str(img)], check=True)
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "mode": "center", "captions": False,
+                                                 "title": False}})
+        jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
+        clip = _wait_clips(client, jid)[0]
+        app.state.db.update_job(jid, channel="SomeStreamer")
+        # nothing remembered, test pattern has no face
+        assert client.post(f"/clips/{clip['id']}/detect-cam").json()["source"] == "none"
+        asset = client.post("/assets", json={"path": str(img)}).json()["file"]
+        assert client.get(f"/assets/{asset}").status_code == 200
+        assert client.post("/assets", json={"path": str(tmp_path / "nope.png")}).status_code == 400
+        r = client.patch(f"/clips/{clip['id']}", json={
+            "layout": {"mode": "split", "cam": {"x": 0.7, "y": 0, "w": 0.3, "h": 0.4}, "split": 0.35},
+            "overlays": [{"file": asset, "x": 0.5, "y": 0.8, "w": 0.2, "opacity": 1, "s": 0, "e": 2},
+                         {"file": "missing.png"}]})
+        assert r.status_code == 200, r.text
+        clip = _wait_clips(client, jid)[0]
+        assert clip["status"] == "ready", clip
+        look = client.get(f"/clips/{clip['id']}/look").json()
+        assert look["layout"]["mode"] == "split" and look["layout"]["split"] == 0.35
+        assert len(look["overlays"]) == 1
+        # the sticker shows at the start (red, centre of x=540,y=1536) and is gone after 2 s
+        r1 = _pixel(clip["path"], 538, 1534, t=1.0)
+        r2 = _pixel(clip["path"], 538, 1534, t=4.0)
+        assert r1[0] > 200 and r1[1] < 60 and r1[2] < 60, r1
+        assert not (r2[0] > 200 and r2[1] < 60 and r2[2] < 60), r2
+        # the webcam box is remembered for this streamer
+        d = client.post(f"/clips/{clip['id']}/detect-cam").json()
+        assert d["source"] == "saved" and d["cam"]["x"] == 0.7
+        assert app.state.db.layout("channel:somestreamer")["split"] == 0.35
