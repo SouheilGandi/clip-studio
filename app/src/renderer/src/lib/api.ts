@@ -123,6 +123,8 @@ export interface CaptionStyle {
   progress: 'none' | 'top' | 'bottom'
   progress_color: string
   progress_height: number
+  cut_silence: boolean
+  cut_fillers: boolean
 }
 
 export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
@@ -140,6 +142,7 @@ export interface ClipLook {
   own_style: Partial<CaptionStyle>
   edited: boolean
   captions: CaptionLine[]
+  words?: { w: string; s: number; e: number }[]
   campaign_id: number | null
   pad: number
   mode: 'face' | 'blur' | 'center'

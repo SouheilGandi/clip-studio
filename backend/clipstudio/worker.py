@@ -353,7 +353,10 @@ class JobQueue:
         layout = {"mode": lay.get("mode") or render.mode,
                   "cam": lay.get("cam") or (saved or {}).get("cam"),
                   "split": lay.get("split") or (saved or {}).get("split") or 0.4}
-        return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")),
+        # spoken words around the clip, so the editor can show the clean-up cuts live
+        words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
+                 if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
+        return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")), "words": words,
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
                 "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
