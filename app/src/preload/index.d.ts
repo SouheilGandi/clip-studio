@@ -13,7 +13,8 @@ declare global {
       setConfig: (cfg: Partial<AppConfig>) => Promise<AppConfig>
       openPath: (p: string) => Promise<string>
       openLog: () => Promise<string>
-      pickFiles: (kind: 'video' | 'python' | 'folder') => Promise<string[]>
+      pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image') => Promise<string[]>
+      pathForFile: (file: File) => string
     }
   }
 }

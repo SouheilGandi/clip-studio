@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
 } from 'lucide-react'
-import { ACTIVE, Api, Clip, Job, Segment } from '@/lib/api'
+import { ACTIVE, Api, byScore, Clip, Job, Segment } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -41,9 +41,11 @@ function JobList({ jobs, selected, onSelect }: { jobs: Job[]; selected: number |
   )
 }
 
-export function ReviewView({ api, jobs, tick }: { api: Api; jobs: Job[]; tick: number }) {
+/** Review the clips of one project. With `jobId` the project is fixed (opened from Media). */
+export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; jobs: Job[]; tick: number; jobId?: number }) {
   const reviewable = useMemo(() => jobs.filter((j) => (j.clip_counts?.total ?? 0) > 0 || j.status === 'done'), [jobs])
-  const [jobId, setJobId] = useState<number | null>(null)
+  const [pickedJobId, setJobId] = useState<number | null>(null)
+  const jobId = fixedJobId ?? pickedJobId
   const [clips, setClips] = useState<Clip[]>([])
   const [segments, setSegments] = useState<Segment[]>([])
   const [selId, setSelId] = useState<number | null>(null)
@@ -62,15 +64,15 @@ export function ReviewView({ api, jobs, tick }: { api: Api; jobs: Job[]; tick: n
 
   // pick the first video that has clips waiting for review
   useEffect(() => {
-    if (jobId == null && reviewable.length) {
+    if (fixedJobId == null && jobId == null && reviewable.length) {
       setJobId((reviewable.find((j) => (j.clip_counts?.ready ?? 0) > 0) ?? reviewable[0]).id)
     }
-  }, [reviewable, jobId])
+  }, [reviewable, jobId, fixedJobId])
 
   const loadClips = useCallback(async () => {
     if (jobId == null) return
     const j = await api.job(jobId)
-    setClips(j.clips)
+    setClips([...j.clips].sort(byScore)) // best AI score first
     if (j.duration) setDuration(j.duration)
   }, [api, jobId])
 
@@ -171,8 +173,8 @@ export function ReviewView({ api, jobs, tick }: { api: Api; jobs: Job[]; tick: n
   const busyJob = job ? ACTIVE.includes(job.status) : false
 
   return (
-    <div className="grid grid-cols-[220px_1fr] gap-6 pb-10">
-      <JobList jobs={reviewable} selected={jobId} onSelect={setJobId} />
+    <div className={cn('grid gap-6 pb-10', fixedJobId == null && 'grid-cols-[220px_1fr]')}>
+      {fixedJobId == null && <JobList jobs={reviewable} selected={jobId} onSelect={setJobId} />}
 
       {!job ? <div /> : (
         <div className="min-w-0 space-y-4">
@@ -237,6 +239,7 @@ export function ReviewView({ api, jobs, tick }: { api: Api; jobs: Job[]; tick: n
               <CardBody className="space-y-4">
                 <div className="flex items-center gap-3">
                   <span className="text-xs text-muted tabular-nums">#{sel.idx.toString().padStart(2, '0')}</span>
+                  {sel.score != null && <Badge tone={sel.score >= 80 ? 'good' : sel.score >= 60 ? 'accent' : 'neutral'}>score {sel.score}</Badge>}
                   <Input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} placeholder="Hook title" className="flex-1" />
                   <Badge tone={CLIP_TONE[sel.status]}>{CLIP_LABEL[sel.status]}</Badge>
                 </div>
@@ -278,11 +281,12 @@ export function ReviewView({ api, jobs, tick }: { api: Api; jobs: Job[]; tick: n
                   c.id === selId ? 'border-ink/60 bg-panel-2' : 'border-line hover:bg-panel-2/60')}>
                 <span className={cn('h-2 w-2 shrink-0 rounded-full',
                   c.status === 'approved' ? 'bg-good' : c.status === 'rejected' || c.status === 'failed' ? 'bg-bad' : c.status === 'ready' ? 'bg-accent' : 'bg-muted')} />
-                <span className="truncate">{c.idx.toString().padStart(2, '0')} {c.title || 'Untitled'}</span>
+                {c.score != null && <span className="tabular-nums font-semibold text-muted">{c.score}</span>}
+                <span className="truncate">{c.title || 'Untitled'}</span>
               </button>
             ))}
           </div>
-          <p className="text-[11px] text-muted">Shortcuts: A approve · R reject · ← → previous/next clip · space play the clip range</p>
+          <p className="text-[11px] text-muted">Clips are sorted by AI score, best first. Shortcuts: A approve · R reject · ← → previous/next clip · space play the clip range</p>
         </div>
       )}
     </div>

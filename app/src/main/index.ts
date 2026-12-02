@@ -34,15 +34,17 @@ ipcMain.handle('config:get', () => loadConfig())
 ipcMain.handle('config:set', (_e, cfg: Partial<AppConfig>) => saveConfig(cfg))
 ipcMain.handle('shell:open', (_e, p: string) => shell.openPath(p))
 ipcMain.handle('shell:log', () => shell.openPath(logFile()))
-ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder') => {
+const FILTERS: Record<string, Electron.FileFilter[]> = {
+  video: [{ name: 'Videos', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', 'flv', 'ts'] }],
+  python: [{ name: 'Python', extensions: ['exe', '*'] }],
+  pdf: [{ name: 'PDF', extensions: ['pdf'] }],
+  image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+}
+
+ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder' | 'pdf' | 'image') => {
   const r = await dialog.showOpenDialog(win!, {
     properties: kind === 'folder' ? ['openDirectory'] : kind === 'video' ? ['openFile', 'multiSelections'] : ['openFile'],
-    filters:
-      kind === 'video'
-        ? [{ name: 'Videos', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v'] }]
-        : kind === 'python'
-          ? [{ name: 'Python', extensions: ['exe', '*'] }]
-          : []
+    filters: FILTERS[kind] ?? []
   })
   return r.canceled ? [] : r.filePaths
 })

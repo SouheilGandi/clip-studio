@@ -28,7 +28,43 @@ export interface Job {
   duration: number | null
   error: string | null
   created_at: number
+  campaign_id: number | null
   clip_counts?: { total: number; ready: number; approved: number; rejected: number }
+  best_score?: number | null
+}
+
+export type LogoPos = 'tl' | 'tr' | 'bl' | 'br'
+
+/** Settings read from a campaign's rules. null = the campaign says nothing (app settings apply). */
+export interface CampaignRules {
+  summary: string
+  min_len: number | null
+  max_len: number | null
+  num_picks: number | null
+  language: string | null
+  captions: boolean | null
+  hook_title: boolean | null
+  logo_required: boolean
+  logo_position: LogoPos
+  logo_scale: number
+  logo_opacity: number
+  required_mentions: string[]
+  hashtags: string[]
+  banned: string[]
+  picking_guidance: string
+  other_rules: string[]
+}
+
+export interface Campaign {
+  id: number
+  name: string
+  rules_text: string
+  rules: CampaignRules
+  logo_path: string | null
+  created_at: number
+  updated_at: number
+  projects?: number
+  clips?: number
 }
 
 export interface Clip {
@@ -42,7 +78,13 @@ export interface Clip {
   status: 'pending' | 'rendering' | 'ready' | 'failed' | 'approved' | 'rejected'
   path: string | null
   error: string | null
+  score: number | null
   updated_at?: number
+}
+
+/** Best AI score first; clips without a score keep their original order at the end. */
+export function byScore(a: Clip, b: Clip) {
+  return (b.score ?? -1) - (a.score ?? -1) || a.idx - b.idx
 }
 
 export interface Segment { s: number; e: number; text: string }
@@ -89,8 +131,23 @@ export class Api {
 
   jobs = () => this.req<Job[]>('/jobs')
   job = (id: number) => this.req<Job & { clips: Clip[] }>(`/jobs/${id}`)
-  addJobs = (sources: string[], options: Record<string, unknown>) =>
-    this.req<{ ids: number[] }>('/jobs', { method: 'POST', body: JSON.stringify({ sources, options }) })
+  addJobs = (sources: string[], options: Record<string, unknown>, campaignId: number | null = null) =>
+    this.req<{ ids: number[] }>('/jobs', { method: 'POST', body: JSON.stringify({ sources, options, campaign_id: campaignId }) })
+  moveJob = (id: number, campaignId: number | null) =>
+    this.req<Job>(`/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ campaign_id: campaignId }) })
+  campaigns = () => this.req<Campaign[]>('/campaigns')
+  campaign = (id: number) => this.req<Campaign>(`/campaigns/${id}`)
+  addCampaign = (name: string) => this.req<Campaign>('/campaigns', { method: 'POST', body: JSON.stringify({ name }) })
+  editCampaign = (id: number, patch: { name?: string; rules_text?: string; rules?: CampaignRules }) =>
+    this.req<Campaign>(`/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
+  deleteCampaign = (id: number) => this.req(`/campaigns/${id}`, { method: 'DELETE' })
+  readRules = (id: number, text: string, pdfPath = '') =>
+    this.req<{ rules_text: string; rules: CampaignRules }>(`/campaigns/${id}/read-rules`,
+      { method: 'POST', body: JSON.stringify({ text, pdf_path: pdfPath }) })
+  setLogo = (id: number, path: string) =>
+    this.req<Campaign>(`/campaigns/${id}/logo`, { method: 'POST', body: JSON.stringify({ path }) })
+  removeLogo = (id: number) => this.req<Campaign>(`/campaigns/${id}/logo`, { method: 'DELETE' })
+  logoUrl = (id: number, v?: number) => `${this.base}/campaigns/${id}/logo${v ? `?v=${v}` : ''}`
   cancel = (id: number) => this.req(`/jobs/${id}/cancel`, { method: 'POST' })
   retry = (id: number) => this.req(`/jobs/${id}/retry`, { method: 'POST' })
   remove = (id: number) => this.req(`/jobs/${id}`, { method: 'DELETE' })
@@ -115,6 +172,7 @@ export function useBackend() {
   const [api, setApi] = useState<Api | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [jobs, setJobs] = useState<Job[]>([])
+  const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [clipsTick, setClipsTick] = useState(0)
   const wsRef = useRef<WebSocket | null>(null)
 
@@ -136,9 +194,14 @@ export function useBackend() {
     if (api) setJobs(await api.jobs())
   }, [api])
 
+  const refreshCampaigns = useCallback(async () => {
+    if (api) setCampaigns(await api.campaigns())
+  }, [api])
+
   useEffect(() => {
     if (!api) return
     refresh().catch((e) => setError(String(e)))
+    refreshCampaigns().catch(() => {})
     let closed = false
     let timer: ReturnType<typeof setTimeout>
     const open = () => {
@@ -155,8 +218,12 @@ export function useBackend() {
             return next
           })
           if (['done', 'failed', 'cancelled'].includes(ev.job.status)) refresh()
+          refreshCampaigns()
         } else if (ev.type === 'job_deleted') {
           setJobs((prev) => prev.filter((j) => j.id !== ev.job_id))
+          refreshCampaigns()
+        } else if (ev.type === 'campaign') {
+          refreshCampaigns()
         } else if (ev.type === 'clips') {
           setClipsTick((t) => t + 1)
           refresh()
@@ -172,7 +239,7 @@ export function useBackend() {
       clearTimeout(timer)
       wsRef.current?.close()
     }
-  }, [api, refresh])
+  }, [api, refresh, refreshCampaigns])
 
-  return { api, error, jobs, refresh, connect, clipsTick }
+  return { api, error, jobs, campaigns, refresh, refreshCampaigns, connect, clipsTick }
 }
