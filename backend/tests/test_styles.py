@@ -71,9 +71,9 @@ def test_edit_style_captions_and_apply_to_campaign(tmp_path, sample_video, monke
         assert look["captions"][0]["text"] == "Edited words here"
         assert client.get(f"/clips/{b['id']}/look").json()["style"]["preset"] == "classic"
         # apply to the whole campaign: clip b re-renders with neon, campaign keeps it
-        assert client.post(f"/clips/{a['id']}/apply-style").json()["rerendering"] == 2
+        assert client.post(f"/clips/{a['id']}/apply-style").json()["updated"] == 2
         clips = _wait_clips(client, jid)
-        assert all(c["status"] == "ready" for c in clips), clips
+        assert all(c["status"] == "ready" and c["needs_render"] for c in clips), clips
         assert client.get(f"/clips/{b['id']}/look").json()["style"]["font"] == "Bebas Neue"
         assert client.get(f"/campaigns/{cid}").json()["rules"]["style"]["preset"] == "neon"
         # reset captions back to automatic
