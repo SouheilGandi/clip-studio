@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ImagePlus, Loader2, Pause, Play, RotateCcw, ScanFace, Trash2 } from 'lucide-react'
-import { Api, CamBox, CaptionLine, CaptionStyle, ClipLayout, ClipLook, FontInfo, LayoutMode, Overlay, StylePreset } from '@/lib/api'
+import { Api, CamBox, CaptionLine, CaptionStyle, ClipLayout, ClipLook, FontInfo, Framing, LayoutMode, Overlay, StylePreset } from '@/lib/api'
+import { facesAt, fillWindow, fitGeometry, FIT_ZOOM, gameWindow, OUT_H, OUT_W, Src, Win } from '@/lib/framing'
 import { cn, fmtTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select } from '@/components/ui/field'
 
-const OUT_W = 1080
-const OUT_H = 1920
 const LOGO_MARGIN = 48
 
 /** Loads every app font into the page once, so the preview uses the same fonts as the render. */
@@ -100,21 +99,79 @@ function wordsOf(line: CaptionLine) {
   return parts.map((w, i) => ({ w, s: line.s + i * step, e: line.s + (i + 1) * step }))
 }
 
+const clampN = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+/** Source size + bars for the geometry helpers: from the framing analysis, else the video itself. */
+function srcOf(v: HTMLVideoElement, framing: Framing | null): Src {
+  return framing ? { W: framing.W, H: framing.H, bars: framing.bars } : { W: v.videoWidth, H: v.videoHeight, bars: { x: 0, y: 0, w: 1, h: 1 } }
+}
+
+/** Draws one frame of the layout onto the canvas, exactly like the export (engine.layout_filter). */
+function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: ClipLayout, framing: Framing | null, t: number) {
+  const vw = v.videoWidth, vh = v.videoHeight
+  const W = ctx.canvas.width, H = ctx.canvas.height
+  const src = srcOf(v, framing)
+  const b = src.bars
+  ctx.filter = 'none'
+  if (layout.mode === 'split' && layout.cam) {
+    const cam = layout.cam
+    const camH = Math.round(H * layout.split)
+    const bw = cam.w * vw, bh = cam.h * vh
+    const sc = Math.max(W / bw, camH / bh)
+    const sw = W / sc, sh = camH / sc
+    ctx.drawImage(v, cam.x * vw + (bw - sw) / 2, cam.y * vh + (bh - sh) / 2, sw, sh, 0, 0, W, camH)
+    const [gx, gy, gw, gh] = gameWindow(src, layout.split, layout.frame)
+    ctx.drawImage(v, gx * vw, gy * vh, gw * vw, gh * vh, 0, camH, W, H - camH)
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'
+    ctx.fillRect(0, camH - 1, W, 2)
+  } else if (layout.mode === 'blur') {
+    const g = fitGeometry(src, layout.frame)
+    const k = W / OUT_W
+    const bg = layout.bg ?? 'blur'
+    if (bg === 'blur') {
+      const sc = Math.max(W / (b.w * vw), H / (b.h * vh))
+      const dw = b.w * vw * sc, dh = b.h * vh * sc
+      ctx.filter = `blur(${Math.round(W / 40)}px) brightness(0.9) saturate(1.15)`
+      ctx.drawImage(v, b.x * vw, b.y * vh, b.w * vw, b.h * vh, (W - dw) / 2 - 20, (H - dh) / 2 - 20, dw + 40, dh + 40)
+      ctx.filter = 'none'
+    } else {
+      ctx.fillStyle = bg === 'color' ? (layout.bg_color ?? '#101014') : '#000'
+      ctx.fillRect(0, 0, W, H)
+    }
+    const sx = b.x * vw + (g.cx / g.fw) * b.w * vw
+    const sy = b.y * vh + (g.cy / g.fh) * b.h * vh
+    const sw = (g.vw / g.fw) * b.w * vw
+    const sh = (g.vh / g.fh) * b.h * vh
+    ctx.drawImage(v, sx, sy, sw, sh, ((OUT_W - g.vw) / 2) * k, g.oy * k, g.vw * k, g.vh * k)
+  } else {
+    const [x, y, w, h] = fillWindow(src, layout, framing, t)
+    ctx.drawImage(v, x * vw, y * vh, w * vw, h * vh, 0, 0, W, H)
+  }
+}
+
 /**
- * Live 9:16 preview: the source video drawn on a canvas with the crop mode, and the captions,
- * hook title and logo drawn on top with HTML, at the same sizes and positions as the render.
- * Face-follow is previewed as a centre crop (the face tracking only happens on render).
+ * Live 9:16 preview: the source video drawn on a canvas with the layout (face-follow uses the
+ * real camera path from the framing analysis), and the captions, hook title and logo drawn on
+ * top with HTML, at the same sizes and positions as the render.
+ * With onLayout: drag the picture to reframe it, scroll to zoom; in split screen the top drags
+ * the webcam and the bottom the gameplay. With pickFace: click a face to follow that person.
  */
 export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [] }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime }: {
   api: Api; jobId: number; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
   selectedOverlay?: number | null; onSelectOverlay?: (i: number | null) => void
   cuts?: [number, number][]
+  framing?: Framing | null
+  onLayout?: (l: ClipLayout) => void
+  pickFace?: boolean
+  onTime?: (t: number) => void
 }) {
   const cutsRef = useRef(cuts)
   cutsRef.current = cuts
+  const live = useRef({ layout, framing, pickFace })
+  live.current = { layout, framing, pickFace }
   const video = useRef<HTMLVideoElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [t, setT] = useState(start)
@@ -123,6 +180,12 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const height = Math.round(width * OUT_H / OUT_W)
   const s0 = start - look.pad
   const s1 = end + look.pad
+  // sharp canvas: as many pixels as the screen shows (not a fixed 360x640)
+  const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1
+  const cw = Math.round(width * dpr), ch = Math.round(height * dpr)
+  const onTimeRef = useRef(onTime)
+  onTimeRef.current = onTime
+  const lastTime = useRef(0)
 
   // keep the video inside the clip range
   useEffect(() => {
@@ -139,35 +202,17 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
       const c = canvas.current
       if (v && c && v.readyState >= 2) {
         const ctx = c.getContext('2d')!
-        const vw = v.videoWidth
-        const vh = v.videoHeight
-        const W = c.width
-        const H = c.height
-        ctx.filter = 'none'
-        if (layout.mode === 'split') {
-          const cam = layout.cam ?? { x: 0, y: 0, w: 0.3, h: 0.3 }
-          const camH = Math.round(H * layout.split)
-          // webcam: cover-fit the box into the top band
-          const bw = cam.w * vw, bh = cam.h * vh
-          const sc = Math.max(W / bw, camH / bh)
-          const sw = W / sc, sh = camH / sc
-          ctx.drawImage(v, cam.x * vw + (bw - sw) / 2, cam.y * vh + (bh - sh) / 2, sw, sh, 0, 0, W, camH)
-          // gameplay: centre crop to the bottom band's shape
-          const gh = H - camH
-          const ar = W / gh
-          const cw = Math.min(vw, vh * ar)
-          const ch = cw / ar
-          ctx.drawImage(v, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, camH, W, gh)
-        } else if (layout.mode === 'blur') {
-          const sc = Math.max(W / vw, H / vh)
-          ctx.filter = 'blur(12px) brightness(0.92)'
-          ctx.drawImage(v, (W - vw * sc) / 2, (H - vh * sc) / 2, vw * sc, vh * sc)
-          ctx.filter = 'none'
-          const fh = vh * (W / vw)
-          ctx.drawImage(v, 0, (H - fh) / 2, W, fh)
-        } else {
-          const cw = vh * 9 / 16
-          ctx.drawImage(v, (vw - cw) / 2, 0, cw, vh, 0, 0, W, H)
+        ctx.imageSmoothingQuality = 'high'
+        const { layout: lay, framing: fr, pickFace: pick } = live.current
+        drawLayout(ctx, v, lay, fr, v.currentTime)
+        if (pick && (lay.mode === 'face' || lay.mode === 'center')) {
+          // outline every face in view, so one can be clicked
+          const [x, y, w, h] = fillWindow(srcOf(v, fr), lay, fr, v.currentTime)
+          ctx.lineWidth = Math.max(2, c.width / 180)
+          ctx.strokeStyle = '#FFE500'
+          for (const [fx, fy, fw, fh] of facesAt(fr, v.currentTime)) {
+            ctx.strokeRect(((fx - x) / w) * c.width, ((fy - y) / h) * c.height, (fw / w) * c.width, (fh / h) * c.height)
+          }
         }
         if (v.currentTime >= s1) {
           v.currentTime = s0
@@ -176,12 +221,112 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
         const cut = cutsRef.current.find(([a, b]) => v.currentTime >= a && v.currentTime < b - 0.02)
         if (cut) v.currentTime = cut[1]
         setT(v.currentTime)
+        if (onTimeRef.current && Math.abs(v.currentTime - lastTime.current) > 0.25) {
+          lastTime.current = v.currentTime
+          onTimeRef.current(v.currentTime)
+        }
       }
       raf = requestAnimationFrame(draw)
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [layout.mode, layout.cam, layout.split, s0, s1])
+  }, [s0, s1])
+
+  // ------------------------------------------------------------ reframing with the mouse
+  const dragged = useRef(false)
+  const panelAt = (clientY: number) => {
+    const r = canvas.current!.getBoundingClientRect()
+    return live.current.layout.mode === 'split' && (clientY - r.top) / r.height < live.current.layout.split ? 'cam' : 'main'
+  }
+  const fillNow = (): Win | null => {
+    const v = video.current
+    if (!v || !v.videoWidth) return null
+    return fillWindow(srcOf(v, live.current.framing), live.current.layout, live.current.framing, v.currentTime)
+  }
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    dragged.current = false
+    if (!onLayout || e.button !== 0) return
+    const v = video.current
+    if (!v || !v.videoWidth) return
+    const r = canvas.current!.getBoundingClientRect()
+    const x0 = e.clientX, y0 = e.clientY
+    const lay0 = live.current.layout
+    const src = srcOf(v, live.current.framing)
+    const panel = panelAt(e.clientY)
+    const win0 = fillNow()
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - x0) / r.width, dy = (ev.clientY - y0) / r.height
+      if (!dragged.current && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return
+      dragged.current = true
+      if (lay0.mode === 'split' && lay0.cam && panel === 'cam') {
+        const c = lay0.cam
+        const nx = clampN(c.x - dx * c.w, 0, 1 - c.w)
+        const ny = clampN(c.y - (dy / lay0.split) * c.h, 0, 1 - c.h)
+        onLayout({ ...lay0, cam: { ...c, x: nx, y: ny } })
+      } else if (lay0.mode === 'split') {
+        const [gx, gy, gw, gh] = gameWindow(src, lay0.split, lay0.frame)
+        onLayout({ ...lay0, frame: { x: gx + gw / 2 - dx * gw, y: gy + gh / 2 - (dy / (1 - lay0.split)) * gh, zoom: lay0.frame?.zoom ?? 1 } })
+      } else if (lay0.mode === 'blur') {
+        const g = fitGeometry(src, lay0.frame)
+        const fx = g.fw > g.vw ? clampN((lay0.frame?.x ?? 0.5) - (dx * OUT_W) / (g.fw - g.vw), 0, 1) : 0.5
+        const fy = clampN((lay0.frame?.y ?? 0.5) + dy, 0, 1)
+        onLayout({ ...lay0, frame: { x: fx, y: fy, zoom: g.zoom } })
+      } else if (win0) {
+        const [x, y, w, h] = win0
+        onLayout({ ...lay0, subject: null, frame: { x: x + w / 2 - dx * w, y: y + h / 2 - dy * h, zoom: lay0.frame?.zoom ?? 1 } })
+      }
+    }
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  // scroll to zoom (native listener: React's wheel listener is passive and can't stop the page scrolling)
+  useEffect(() => {
+    const c = canvas.current
+    if (!c || !onLayout) return
+    const onWheel = (e: WheelEvent) => {
+      const v = video.current
+      if (!v || !v.videoWidth) return
+      e.preventDefault()
+      const f = e.deltaY < 0 ? 1.08 : 1 / 1.08
+      const lay = live.current.layout
+      const src = srcOf(v, live.current.framing)
+      if (lay.mode === 'split' && lay.cam && panelAt(e.clientY) === 'cam') {
+        const c0 = lay.cam
+        const w = clampN(c0.w / f, 0.05, 1), h = clampN(c0.h / f, 0.05, 1)
+        onLayout({ ...lay, cam: { x: clampN(c0.x + (c0.w - w) / 2, 0, 1 - w), y: clampN(c0.y + (c0.h - h) / 2, 0, 1 - h), w, h } })
+      } else if (lay.mode === 'split') {
+        const [gx, gy, gw, gh] = gameWindow(src, lay.split, lay.frame)
+        onLayout({ ...lay, frame: { x: gx + gw / 2, y: gy + gh / 2, zoom: clampN((lay.frame?.zoom ?? 1) * f, 1, 4) } })
+      } else if (lay.mode === 'blur') {
+        onLayout({ ...lay, frame: { x: lay.frame?.x ?? 0.5, y: lay.frame?.y ?? 0.5, zoom: clampN((lay.frame?.zoom ?? FIT_ZOOM) * f, 0.6, 3) } })
+      } else {
+        const win = fillNow()
+        if (!win) return
+        onLayout({ ...lay, subject: null, frame: { x: win[0] + win[2] / 2, y: win[1] + win[3] / 2, zoom: clampN((lay.frame?.zoom ?? 1) * f, 1, 4) } })
+      }
+    }
+    c.addEventListener('wheel', onWheel, { passive: false })
+    return () => c.removeEventListener('wheel', onWheel)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!onLayout, onLayout])
+
+  const onCanvasClick = (e: React.MouseEvent) => {
+    if (dragged.current) { dragged.current = false; return }
+    const v = video.current
+    if (pickFace && onLayout && v && (layout.mode === 'face' || layout.mode === 'center')) {
+      const win = fillNow()
+      if (!win) return
+      const r = canvas.current!.getBoundingClientRect()
+      const x = win[0] + ((e.clientX - r.left) / r.width) * win[2]
+      const y = win[1] + ((e.clientY - r.top) / r.height) * win[3]
+      onLayout({ ...layout, mode: 'face', frame: null, subject: { t: v.currentTime, x, y } })
+      return
+    }
+    toggle()
+  }
 
   const toggle = () => {
     const v = video.current
@@ -222,7 +367,8 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
       <div className="relative overflow-hidden rounded-xl border border-line bg-black" style={{ width, height }}>
         <video ref={video} src={api.sourceUrl(jobId)} className="hidden" preload="auto" muted={false}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
-        <canvas ref={canvas} width={360} height={640} className="absolute inset-0 h-full w-full" onClick={toggle} />
+        <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
+          className={cn('absolute inset-0 h-full w-full', pickFace ? 'cursor-crosshair' : onLayout ? 'cursor-grab active:cursor-grabbing' : '')} />
         {line && (
           <div className="pointer-events-none absolute flex -translate-y-1/2 justify-center text-center" style={{ top: capStyle.top, left: capStyle.left, right: capStyle.right }}>
             <span style={{ ...capStyle, top: undefined, left: undefined, right: undefined, position: 'relative' }}>
@@ -271,8 +417,8 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
             width: `${Math.min(100, Math.max(0, ((t - s0) / (s1 - s0)) * 100))}%`, background: style.progress_color
           }} />
         )}
-        {!playing && !onOverlays && (
-          <button onClick={toggle} className="absolute inset-0 grid place-items-center bg-black/10 cursor-pointer">
+        {!playing && !onOverlays && !pickFace && (
+          <button onClick={toggle} className={cn('absolute inset-0 grid place-items-center bg-black/10 cursor-pointer', onLayout && 'pointer-events-none')}>
             <span className="grid h-11 w-11 place-items-center rounded-full bg-black/60"><Play size={18} className="text-white" /></span>
           </button>
         )}
@@ -470,10 +616,10 @@ function OverlayImg({ src, o, width, height, selected, editable, dim, onSelect, 
 }
 
 const MODES: { id: LayoutMode; label: string; hint: string }[] = [
-  { id: 'face', label: 'Face follow', hint: 'Crop follows the speaker' },
-  { id: 'blur', label: 'Blur background', hint: 'Whole frame over a blurred copy' },
-  { id: 'center', label: 'Center crop', hint: 'Fixed middle of the frame' },
-  { id: 'split', label: 'Split screen', hint: 'Streamer cam on top, gameplay below' }
+  { id: 'face', label: 'Fill · follow speaker', hint: 'Follows whoever is talking, steady-cam style' },
+  { id: 'center', label: 'Fill · fixed', hint: 'One framing for the whole clip' },
+  { id: 'blur', label: 'Fit', hint: 'Whole picture on a blurred, colour or black background' },
+  { id: 'split', label: 'Split screen', hint: 'Webcam on top, gameplay below' }
 ]
 
 /** Source frame with a box you drag/resize to mark the streamer's webcam. */
@@ -508,8 +654,10 @@ function CamPicker({ api, jobId, at, cam, onChange }: {
   )
 }
 
-export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange }: {
+export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange, framing, framingBusy, pickFace, onPickFace, onApplyAll, applying }: {
   api: Api; jobId: number; clipId: number; at: number; layout: ClipLayout; channel: string | null; onChange: (l: ClipLayout) => void
+  framing: Framing | null; framingBusy: boolean; pickFace: boolean; onPickFace: (on: boolean) => void
+  onApplyAll: () => void; applying: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -519,7 +667,14 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange 
     try {
       const r = await api.detectCam(clipId)
       if (r.cam) onChange({ ...layout, mode: 'split', cam: r.cam, split: r.split })
-      setNote(r.source === 'saved' ? 'Using the webcam box you saved before.' : r.source === 'auto' ? 'Found a face. Adjust the box if needed.' : 'No face found. Drag the box over the webcam.')
+      setNote({
+        saved: 'Using the webcam box you saved for this channel.',
+        moved: 'The webcam is somewhere else in this clip, so the box moved there.',
+        auto: 'Found the webcam. Adjust the box if needed.',
+        clip: 'Using this clip\'s box.',
+        fullcam: 'This video is all camera, no gameplay. Fill · follow speaker fits it better.',
+        none: 'No webcam found. Drag the box over it.'
+      }[r.source])
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e))
     } finally {
@@ -528,9 +683,14 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange 
   }
 
   const pick = (mode: LayoutMode) => {
-    onChange({ ...layout, mode })
+    onPickFace(false)
+    onChange({ ...layout, mode, frame: null })
     if (mode === 'split' && !layout.cam) detect()
   }
+  const zoom = layout.frame?.zoom ?? (layout.mode === 'blur' ? FIT_ZOOM : 1)
+  const setZoom = (z: number) => onChange({ ...layout, frame: { x: layout.frame?.x ?? null, y: layout.frame?.y ?? null, zoom: z } })
+  const people = framing ? framing.tracks.length : 0
+  const shots = framing ? framing.cuts.length + 1 : 0
 
   return (
     <div className="space-y-4">
@@ -543,6 +703,63 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange 
           </button>
         ))}
       </div>
+      <p className="text-[11px] text-muted">Drag the picture in the preview to reframe it, scroll on it to zoom.{layout.mode === 'split' ? ' Top half moves the webcam, bottom half the gameplay.' : ''}</p>
+
+      {(layout.mode === 'face' || layout.mode === 'center') && (
+        <div className="space-y-3">
+          {layout.mode === 'face' && (
+            <div className="rounded-lg border border-line p-3 text-xs space-y-2">
+              <div className="flex items-center gap-2 text-muted">
+                {framingBusy ? <><Loader2 size={13} className="animate-spin" /> Finding faces, speakers and shots…</>
+                  : framing ? <><ScanFace size={13} /> {people ? `${people} face track${people === 1 ? '' : 's'}` : 'No faces, following the action'} · {shots} shot{shots === 1 ? '' : 's'}{framing.bars.h < 0.99 || framing.bars.w < 0.99 ? ' · black bars removed' : ''}</>
+                  : 'Framing not analysed yet.'}
+              </div>
+              {layout.frame ? (
+                <div className="flex items-center gap-2">
+                  <span>You locked the framing.</span>
+                  <Button size="sm" onClick={() => onChange({ ...layout, frame: null })}><RotateCcw size={13} /> Back to auto</Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant={pickFace ? 'primary' : undefined} disabled={!people} onClick={() => onPickFace(!pickFace)}>
+                    <ScanFace size={13} /> {pickFace ? 'Click a face in the preview' : 'Pick who to follow'}
+                  </Button>
+                  {layout.subject && (
+                    <Button size="sm" variant="ghost" onClick={() => onChange({ ...layout, subject: null })}>Follow whoever talks</Button>
+                  )}
+                  <span className="text-muted">{layout.subject ? 'Following the person you picked.' : 'Following whoever is talking.'}</span>
+                </div>
+              )}
+            </div>
+          )}
+          <Slider label="Zoom" value={Math.round(zoom * 100)} min={100} max={400} step={5} suffix="%" onChange={(v) => setZoom(v / 100)} />
+          {layout.mode === 'center' && layout.frame && (
+            <Button size="sm" variant="ghost" onClick={() => onChange({ ...layout, frame: null })}><RotateCcw size={13} /> Reset framing</Button>
+          )}
+        </div>
+      )}
+
+      {layout.mode === 'blur' && (
+        <div className="space-y-3">
+          <div>
+            <Label>Background</Label>
+            <div className="flex gap-1.5">
+              {(['blur', 'color', 'black'] as const).map((b) => (
+                <button key={b} onClick={() => onChange({ ...layout, bg: b })}
+                  className={cn('rounded-md border px-3 py-1 text-xs capitalize cursor-pointer', (layout.bg ?? 'blur') === b ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>
+                  {b === 'color' ? 'Colour' : b}
+                </button>
+              ))}
+              {layout.bg === 'color' && <Color label="" value={layout.bg_color ?? '#101014'} onChange={(c) => onChange({ ...layout, bg_color: c })} />}
+            </div>
+          </div>
+          <Slider label="Video size" value={Math.round(zoom * 100)} min={60} max={300} step={5} suffix="%" onChange={(v) => setZoom(v / 100)} />
+          <Slider label="Height on screen" value={Math.round((layout.frame?.y ?? 0.5) * 100)} min={0} max={100} suffix="%"
+            onChange={(v) => onChange({ ...layout, frame: { x: layout.frame?.x ?? 0.5, y: v / 100, zoom } })} />
+          {layout.frame && <Button size="sm" variant="ghost" onClick={() => onChange({ ...layout, frame: null })}><RotateCcw size={13} /> Reset</Button>}
+        </div>
+      )}
+
       {layout.mode === 'split' && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
@@ -555,11 +772,21 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange 
             onChange={(cam) => onChange({ ...layout, cam })} />
           <Slider label="Webcam height" value={Math.round(layout.split * 100)} min={20} max={70} suffix="%"
             onChange={(v) => onChange({ ...layout, split: v / 100 })} />
+          <Slider label="Gameplay zoom" value={Math.round((layout.frame?.zoom ?? 1) * 100)} min={100} max={400} step={5} suffix="%" onChange={(v) => setZoom(v / 100)} />
+          <Check label="Captions on the line between webcam and gameplay" checked={layout.seam ?? true} onChange={(v) => onChange({ ...layout, seam: v })} />
           <p className="text-[11px] text-muted">
-            Saved {channel ? <>for <b>{channel}</b></> : 'for this campaign'} when you save, so their next videos start with this box.
+            The webcam box is saved {channel ? <>for <b>{channel}</b></> : 'for this campaign'}, so their next videos start with it.
+            Each clip is checked again in case the webcam moved.
           </p>
         </div>
       )}
+
+      <div className="border-t border-line pt-3">
+        <Button size="sm" disabled={applying} onClick={onApplyAll}
+          title="Every clip of the campaign (and future ones) gets this layout. Webcam boxes stay remembered per channel.">
+          {applying ? <Loader2 size={13} className="animate-spin" /> : null} Use this layout for every clip in the campaign
+        </Button>
+      </div>
     </div>
   )
 }

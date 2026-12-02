@@ -14,7 +14,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import engine
+from . import engine, reframe
 from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules
 from .ai import ask, build_prompt, pick_clips
@@ -22,6 +22,14 @@ from .ai.base import ProviderError
 from .db import ACTIVE, DB
 from .events import EventHub
 from .settings import Settings
+
+
+def _iou(a: dict, b: dict) -> float:
+    x0, y0 = max(a["x"], b["x"]), max(a["y"], b["y"])
+    x1, y1 = min(a["x"] + a["w"], b["x"] + b["w"]), min(a["y"] + a["h"], b["y"] + b["h"])
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    union = a["w"] * a["h"] + b["w"] * b["h"] - inter
+    return inter / union if union > 0 else 0.0
 
 
 class JobQueue:
@@ -35,6 +43,7 @@ class JobQueue:
         self._cancel: set[int] = set()
         self._running: set[int] = set()
         self._lock = threading.Lock()
+        self._framing_locks: dict[str, threading.Lock] = {}
         self._last_emit: dict[int, float] = {}
         self._stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
@@ -265,14 +274,11 @@ class JobQueue:
                                    "text": str(x.get("text", "")).strip()[:300]}
                                   for x in captions if float(x["e"]) > float(x["s"])]
         if layout is not None:
-            lay = {"mode": layout.get("mode") if layout.get("mode") in ("face", "blur", "center", "split") else None}
-            if lay["mode"] == "split" and isinstance(layout.get("cam"), dict):
-                cam = {k: round(max(0.0, min(1.0, float(layout["cam"].get(k, 0)))), 4) for k in ("x", "y", "w", "h")}
-                split = max(0.2, min(0.7, float(layout.get("split") or 0.4)))
-                lay.update(cam=cam, split=split)
-                if job:  # remember this streamer's webcam for their next videos
-                    self.db.save_layout(self.layout_keys(job)[0], cam, split)
-            fields["layout"] = lay if lay["mode"] else None
+            lay = engine.clean_layout(layout)
+            if lay and lay["mode"] == "split" and lay.get("cam") and job:
+                # remember this streamer's webcam for their next videos
+                self.db.save_layout(self.layout_keys(job)[0], lay["cam"], lay.get("split", 0.4))
+            fields["layout"] = lay
         if overlays is not None:
             clean = []
             for o in overlays[:12]:
@@ -306,17 +312,55 @@ class JobQueue:
         keys.append(f"job:{job['id']}")
         return keys
 
-    def _clip_render_opts(self, c: dict, base: engine.RenderOptions) -> engine.RenderOptions:
+    def framing(self, c: dict, cancel=lambda: False, job: dict | None = None) -> dict:
+        """Framing analysis (faces, speakers, shots, black bars, webcam) of a clip, cached on disk.
+        A little extra is analysed around the clip so nudging its start/end reuses it."""
+        job = job or self.db.job(c["job_id"]) or {}
+        workdir = Path(job["workdir"]) if job.get("workdir") else None
+        src = next(workdir.glob("source.*"), None) if workdir else None
+        if not src:
+            raise ValueError("source video not found")
+        _o, render, _g = self._options(job)
+        a = max(0.0, c["start"] - render.pad - 1.0)
+        b = c["end"] + render.pad + 1.0
+        if job.get("duration"):
+            b = min(b, float(job["duration"]))
+        with self._framing_lock(src):
+            return reframe.cached_analysis(workdir / "framing", src, a, b, cancel)
+
+    def _framing_lock(self, src: Path) -> threading.Lock:
+        with self._lock:
+            return self._framing_locks.setdefault(str(src), threading.Lock())
+
+    def _cam_for(self, c: dict, job: dict, an: dict | None) -> tuple[dict | None, float, str]:
+        """Webcam box for split screen: the clip's own > the one remembered for the channel
+        (unless this clip clearly shows the webcam somewhere else) > the detected one."""
+        lay = c.get("layout") or {}
+        saved = self.db.layout(*self.layout_keys(job)) if job else None
+        split = float(lay.get("split") or (saved or {}).get("split") or 0.4)
+        if lay.get("cam"):
+            return lay["cam"], split, "clip"
+        found = (an or {}).get("cam") if (an or {}).get("cam_kind") == "cam" else None
+        if saved:
+            if found and _iou(found, saved["cam"]) < 0.3:
+                return found, split, "moved"
+            return saved["cam"], split, "saved"
+        return found, split, "auto" if found else ((an or {}).get("cam_kind") or "none")
+
+    def _clip_render_opts(self, c: dict, base: engine.RenderOptions, an: dict | None = None) -> engine.RenderOptions:
         from dataclasses import replace
         lay = c.get("layout") or {}
-        fields: dict = {}
-        if lay.get("mode") in ("face", "blur", "center", "split"):
+        fields: dict = {"frame": lay.get("frame"), "subject": lay.get("subject")}
+        if lay.get("mode") in engine.LAYOUT_MODES:
             fields["mode"] = lay["mode"]
-        if fields.get("mode") == "split":
+        for k in ("bg", "bg_color", "seam"):
+            if k in lay:
+                fields[k] = lay[k]
+        if fields.get("mode", base.mode) == "split":
             job = self.db.job(c["job_id"]) or {}
-            saved = self.db.layout(*self.layout_keys(job)) if job else None
-            fields["cam"] = lay.get("cam") or (saved or {}).get("cam")
-            fields["split"] = float(lay.get("split") or (saved or {}).get("split") or 0.4)
+            fields["cam"], fields["split"], _ = self._cam_for(c, job, an)
+            if lay.get("split"):
+                fields["split"] = float(lay["split"])
         fields["overlays"] = [{**o, "path": str(self.assets / Path(o["file"]).name)}
                               for o in (c.get("overlays") or []) if o.get("file")]
         return replace(base, **fields)
@@ -326,14 +370,54 @@ class JobQueue:
         if not c:
             raise KeyError("clip not found")
         job = self.db.job(c["job_id"]) or {}
-        saved = self.db.layout(*self.layout_keys(job))
-        if saved:
-            return {"cam": saved["cam"], "split": saved["split"], "source": "saved"}
-        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
-        if not src:
-            raise ValueError("source video not found")
-        cam = engine.detect_cam(src, c["start"], c["end"])
-        return {"cam": cam, "split": 0.4, "source": "auto" if cam else "none"}
+        an = self.framing({**c, "layout": None}, job=job)
+        cam, split, source = self._cam_for({**c, "layout": None}, job, an)
+        return {"cam": cam, "split": split, "source": source}
+
+    def clip_framing(self, cid: int, subject: dict | None = None) -> dict:
+        """What the live preview needs to show the real framing: bars, shots, every tracked
+        face and the camera path (following `subject` if given)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        an = self.framing(c)
+        path = reframe.camera_path(an, subject)
+        return {"W": an["W"], "H": an["H"], "fps": an["fps"], "a": an["a"], "bars": an["bars"], "cuts": an["cuts"],
+                "cam": an["cam"], "cam_kind": an["cam_kind"], "path": path["path"],
+                "tracks": [{"id": t["id"], "f": [p[:5] for p in t["f"]]} for t in an["tracks"]]}
+
+    def apply_layout_everywhere(self, cid: int) -> int:
+        """Make this clip's layout (mode, background, seam, split) the campaign default and
+        reset every clip of the campaign (or project) to it. Returns how many clips changed."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        look = self.clip_look(cid)["layout"]
+        default = engine.clean_layout(look, per_clip=False)
+        if job.get("campaign_id"):
+            camp = self.db.campaign(job["campaign_id"])
+            rules = normalize_rules(camp["rules"] if camp else {})
+            rules["layout"] = default
+            self.db.update_campaign(job["campaign_id"], rules=rules)
+            ids = self.db.campaign_clip_ids(job["campaign_id"])
+            for x in ids:
+                self.db.update_clip(x, layout=None)
+        else:
+            ids = [x["id"] for x in self.db.clips(c["job_id"])]
+            for x in ids:
+                self.db.update_clip(x, layout=default)
+        n = 0
+        for x in ids:
+            clip = self.db.clip(x)
+            if clip and clip["status"] in ("ready", "approved", "rejected", "failed"):
+                self.db.update_clip(x, needs_render=1)
+                n += 1
+        for jid in {self.db.clip(x)["job_id"] for x in ids if self.db.clip(x)}:
+            self.hub.publish({"type": "clips", "job_id": jid})
+        if job.get("campaign_id"):
+            self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
+        return n
 
     def clip_look(self, cid: int) -> dict:
         """What the editor needs: resolved style, the clip's own part of it, and caption lines."""
@@ -352,7 +436,10 @@ class JobQueue:
         saved = self.db.layout(*self.layout_keys(job)) if job else None
         layout = {"mode": lay.get("mode") or render.mode,
                   "cam": lay.get("cam") or (saved or {}).get("cam"),
-                  "split": lay.get("split") or (saved or {}).get("split") or 0.4}
+                  "split": lay.get("split") or (saved or {}).get("split") or render.split or 0.4,
+                  "frame": lay.get("frame"), "subject": lay.get("subject"),
+                  "bg": lay.get("bg") or render.bg, "bg_color": lay.get("bg_color") or render.bg_color,
+                  "seam": lay.get("seam") if lay.get("seam") is not None else render.seam}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
@@ -471,9 +558,11 @@ class JobQueue:
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
+        an = self.framing(c, cancel, job)
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
-                           self._clip_render_opts(c, render_opts), cancel,
-                           style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts)
+                           self._clip_render_opts(c, render_opts, an), cancel,
+                           style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts,
+                           analysis=an)
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -639,7 +728,8 @@ class JobQueue:
                 self._set(jid, status="downloading", progress=0, message="starting download")
                 info: dict = {}
                 video = engine.download(source, work_root / "_downloads" / f"job_{jid}",
-                                        self._progress(jid, "downloading"), cancel, info=info)
+                                        self._progress(jid, "downloading"), cancel, info=info,
+                                        max_height=int(s.get("max_height") or 2160))
                 title = video.stem
                 if info.get("channel"):
                     self.db.update_job(jid, channel=info["channel"])
@@ -708,9 +798,13 @@ class JobQueue:
             name = f"{n:02d}_{engine.slug(p.get('title') or 'clip')}.mp4"
             self.db.update_clip(cid, status="rendering")
             try:
+                clip = self.db.clip(cid) or {"job_id": jid, "start": p["start"], "end": p["end"]}
+                self._set(jid, message=f"framing clip {n} of {len(picks)} (faces, speakers, shots)")
+                an = self.framing(clip, cancel, self.db.job(jid))
+                self._set(jid, message=f"rendering clip {n} of {len(picks)}")
                 engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
-                                   clips_dir / name, render_opts, cancel,
-                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts)
+                                   clips_dir / name, self._clip_render_opts(clip, render_opts, an), cancel,
+                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts, analysis=an)
                 self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
             except engine.Cancelled:
                 self.db.update_clip(cid, status="pending")

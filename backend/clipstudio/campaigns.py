@@ -30,6 +30,7 @@ DEFAULT_RULES: dict = {
     "picking_guidance": "",   # what kind of moments to pick, for the AI picker
     "other_rules": [],        # anything else worth keeping in front of the user
     "style": {},              # caption / hook title style for every clip (styles.py), partial
+    "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split}
 }
 
 EXTRACT_PROMPT = """You read the rules of a short-form video clipping campaign (content rewards /
@@ -128,6 +129,8 @@ def normalize_rules(d: dict | None) -> dict:
     out["picking_guidance"] = str(d.get("picking_guidance") or "").strip()[:2000]
     from .styles import clean_style
     out["style"] = clean_style(d.get("style") if isinstance(d.get("style"), dict) else {})
+    from .engine import clean_layout
+    out["layout"] = clean_layout(d.get("layout"), per_clip=False)
     return out
 
 
@@ -185,6 +188,12 @@ def apply_campaign(opts: dict, render: dict, campaign: dict | None,
         render["captions"] = rules["captions"]
     if rules.get("hook_title") is not None:
         render["title"] = rules["hook_title"]
+    if rules.get("layout"):
+        lay = rules["layout"]
+        render["mode"] = lay["mode"]
+        for k in ("bg", "bg_color", "seam", "split"):
+            if k in lay:
+                render[k] = lay[k]
     logo = campaign.get("logo_path")
     if logo and Path(logo).exists():
         render.update(logo=str(logo), logo_pos=rules["logo_position"], logo_scale=rules["logo_scale"],
