@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Check, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
+  Check, Copy, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
 } from 'lucide-react'
-import { ACTIVE, Api, byScore, Clip, Job, Segment } from '@/lib/api'
+import { ACTIVE, Api, byScore, CaptionLine, CaptionStyle, Clip, ClipLook, Job, Segment } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
+import { CaptionsPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 const CLIP_TONE: Record<Clip['status'], 'neutral' | 'accent' | 'good' | 'warn' | 'bad'> = {
   pending: 'neutral', rendering: 'accent', ready: 'accent', approved: 'good', rejected: 'bad', failed: 'bad'
@@ -55,12 +56,35 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
   const [more, setMore] = useState(3)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [look, setLook] = useState<ClipLook | null>(null)
+  const [styleDraft, setStyleDraft] = useState<CaptionStyle | null>(null)
+  const [linesDraft, setLinesDraft] = useState<CaptionLine[] | null>(null)
+  const [tab, setTab] = useState<'clip' | 'style' | 'captions'>('clip')
+  const [pane, setPane] = useState<'live' | 'rendered'>('live')
+  const fonts = useFonts(api)
+  const presets = usePresets(api)
   const src = useRef<HTMLVideoElement>(null)
   const stopAt = useRef<number | null>(null)
 
   const job = jobs.find((j) => j.id === jobId) ?? null
   const sel = clips.find((c) => c.id === selId) ?? null
-  const dirty = !!(sel && draft && (Math.abs(draft.start - sel.start) > 0.05 || Math.abs(draft.end - sel.end) > 0.05 || draft.title !== sel.title))
+  const rangeDirty = !!(sel && draft && (Math.abs(draft.start - sel.start) > 0.05 || Math.abs(draft.end - sel.end) > 0.05 || draft.title !== sel.title))
+  const styleDirty = !!(look && styleDraft && JSON.stringify(styleDraft) !== JSON.stringify(look.style))
+  const linesDirty = !!(look && linesDraft && JSON.stringify(linesDraft.map((l) => l.text)) !== JSON.stringify(look.captions.map((l) => l.text)))
+  const dirty = rangeDirty || styleDirty || linesDirty
+
+  // the selected clip's look (style + caption lines); reload after each re-render
+  useEffect(() => {
+    if (!sel || sel.status === 'rendering' || sel.status === 'pending') return
+    let stale = false
+    api.look(sel.id).then((l) => {
+      if (stale) return
+      setLook(l); setStyleDraft(l.style); setLinesDraft(l.captions)
+    }).catch(() => {})
+    return () => { stale = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, sel?.id, sel?.updated_at, sel?.status])
+  useEffect(() => { setLook(null); setStyleDraft(null); setLinesDraft(null) }, [sel?.id])
 
   // pick the first video that has clips waiting for review
   useEffect(() => {
@@ -141,7 +165,20 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
     run(() => api.review(sel.id, action)).then(() => { if (action !== 'reset') step(1) })
   }
 
-  const save = () => sel && draft && run(() => api.editClip(sel.id, draft))
+  const save = () => sel && draft && run(() => api.editClip(sel.id, {
+    ...draft,
+    ...(styleDirty && styleDraft ? { style: styleDraft } : {}),
+    ...(linesDirty && linesDraft ? { captions: linesDraft.map(({ s, e, text }) => ({ s, e, text })) } : {})
+  }))
+  const undoAll = () => {
+    if (!sel) return
+    setDraft({ start: sel.start, end: sel.end, title: sel.title })
+    if (look) { setStyleDraft(look.style); setLinesDraft(look.captions) }
+  }
+  const applyEverywhere = () => sel && run(async () => {
+    if (dirty) { await api.editClip(sel.id, { ...draft!, ...(styleDirty && styleDraft ? { style: styleDraft } : {}) }) }
+    await api.applyStyle(sel.id)
+  })
   const nudge = (k: 'start' | 'end', d: number) => {
     if (!draft) return
     const max = duration || Infinity
@@ -193,7 +230,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
             </div>
           </div>
 
-          <div className="grid grid-cols-[1fr_auto] gap-4">
+          <div>
             <div className="overflow-hidden rounded-xl border border-line bg-black">
               <video ref={src} src={api.sourceUrl(job.id)} controls className="aspect-video w-full"
                 onLoadedMetadata={(e) => { if (!duration) setDuration(e.currentTarget.duration) }}
@@ -202,20 +239,6 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   setPlayhead(t)
                   if (stopAt.current != null && t >= stopAt.current) { e.currentTarget.pause(); stopAt.current = null }
                 }} />
-            </div>
-            <div className="w-[200px]">
-              <div className="aspect-[9/16] overflow-hidden rounded-xl border border-line bg-black">
-                {sel?.status && ['ready', 'approved', 'rejected'].includes(sel.status) && sel.path ? (
-                  <video key={`${sel.id}-${sel.updated_at}`} src={api.clipUrl(sel.id, sel.updated_at)} controls className="h-full w-full" />
-                ) : (
-                  <div className="grid h-full place-items-center p-4 text-center text-xs text-muted">
-                    {sel?.status === 'rendering' || sel?.status === 'pending'
-                      ? <span className="flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Rendering…</span>
-                      : sel?.status === 'failed' ? sel.error ?? 'Render failed' : 'Select a clip'}
-                  </div>
-                )}
-              </div>
-              <div className="mt-1 text-center text-[11px] text-muted">final clip</div>
             </div>
           </div>
 
@@ -235,8 +258,40 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
           {err && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{err}</div>}
 
           {sel && draft && (
+            <div className="grid grid-cols-[1fr_auto] gap-4 items-start">
             <Card>
+              <div className="flex gap-1 border-b border-line px-3 pt-2">
+                {(['clip', 'style', 'captions'] as const).map((t) => (
+                  <button key={t} onClick={() => setTab(t)}
+                    className={cn('-mb-px border-b-2 px-3 py-2 text-sm capitalize cursor-pointer',
+                      tab === t ? 'border-accent text-ink' : 'border-transparent text-muted hover:text-ink')}>
+                    {t === 'clip' ? 'Clip' : t === 'style' ? 'Style' : 'Captions'}
+                    {((t === 'clip' && rangeDirty) || (t === 'style' && styleDirty) || (t === 'captions' && linesDirty)) && <span className="ml-1 text-accent">•</span>}
+                  </button>
+                ))}
+              </div>
               <CardBody className="space-y-4">
+                {tab === 'style' && (styleDraft
+                  ? <>
+                      <StylePanel style={styleDraft} onChange={setStyleDraft} presets={presets} fonts={fonts} />
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" disabled={busy} onClick={applyEverywhere}
+                          title="Save this look and use it for every clip, including future ones">
+                          <Copy size={13} /> Apply to all clips in this {look?.campaign_id ? 'campaign' : 'project'}
+                        </Button>
+                        {look && Object.keys(look.own_style).length > 0 && (
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => api.editClip(sel.id, { reset_style: true }))}>
+                            <RotateCcw size={13} /> Use the {look.campaign_id ? 'campaign' : 'default'} style
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  : <p className="text-xs text-muted">{sel.status === 'rendering' ? 'Rendering…' : 'Loading…'}</p>)}
+                {tab === 'captions' && (linesDraft
+                  ? <CaptionsPanel lines={linesDraft} onChange={setLinesDraft} edited={!!look?.edited}
+                      onReset={() => run(() => api.editClip(sel.id, { reset_captions: true }))} />
+                  : <p className="text-xs text-muted">{sel.status === 'rendering' ? 'Rendering…' : 'Loading…'}</p>)}
+                {tab === 'clip' && <>
                 <div className="flex items-center gap-3">
                   <span className="text-xs text-muted tabular-nums">#{sel.idx.toString().padStart(2, '0')}</span>
                   {sel.score != null && <Badge tone={sel.score >= 80 ? 'good' : sel.score >= 60 ? 'accent' : 'neutral'}>score {sel.score}</Badge>}
@@ -256,9 +311,10 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   <span className="text-xs text-muted tabular-nums">{Math.round(draft.end - draft.start)}s long</span>
                   <Button size="sm" variant="ghost" onClick={playRange} title="Play this range in the source (space)"><Play size={13} /> Preview range</Button>
                 </div>
+                </>}
                 <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
                   <Button variant="primary" disabled={!dirty || busy} onClick={save}><Save size={15} /> Save and re-render</Button>
-                  {dirty && <Button variant="ghost" onClick={() => setDraft({ start: sel.start, end: sel.end, title: sel.title })}><Undo2 size={15} /> Undo changes</Button>}
+                  {dirty && <Button variant="ghost" onClick={undoAll}><Undo2 size={15} /> Undo changes</Button>}
                   <div className="ml-auto flex gap-2">
                     {sel.status === 'approved' || sel.status === 'rejected' ? (
                       <Button onClick={() => review('reset')} disabled={busy}><RotateCcw size={15} /> Undo review</Button>
@@ -272,6 +328,36 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                 </div>
               </CardBody>
             </Card>
+            <div className="sticky top-4 w-[270px]">
+              <div className="mb-2 flex rounded-lg border border-line p-0.5 text-xs">
+                {(['live', 'rendered'] as const).map((p) => (
+                  <button key={p} onClick={() => setPane(p)}
+                    className={cn('flex-1 rounded-md py-1 cursor-pointer', pane === p ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
+                    {p === 'live' ? 'Live preview' : 'Rendered clip'}
+                  </button>
+                ))}
+              </div>
+              {pane === 'live' && look && styleDraft && linesDraft ? (
+                <>
+                  <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={sel.updated_at}
+                    start={draft.start} end={draft.end} title={draft.title} look={look} style={styleDraft} captions={linesDraft} />
+                  <p className="mt-1 text-[11px] text-muted">{look.mode === 'face' ? 'Face follow is applied when rendering. ' : ''}Save to render the final file.</p>
+                </>
+              ) : (
+                <div className="aspect-[9/16] overflow-hidden rounded-xl border border-line bg-black">
+                  {['ready', 'approved', 'rejected'].includes(sel.status) && sel.path && pane === 'rendered' ? (
+                    <video key={`${sel.id}-${sel.updated_at}`} src={api.clipUrl(sel.id, sel.updated_at)} controls className="h-full w-full" />
+                  ) : (
+                    <div className="grid h-full place-items-center p-4 text-center text-xs text-muted">
+                      {sel.status === 'rendering' || sel.status === 'pending'
+                        ? <span className="flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Rendering…</span>
+                        : sel.status === 'failed' ? sel.error ?? 'Render failed' : 'Loading…'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            </div>
           )}
 
           <div className="flex flex-wrap gap-2">

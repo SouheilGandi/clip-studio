@@ -15,7 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import engine
-from .campaigns import apply_campaign
+from . import styles
+from .campaigns import apply_campaign, normalize_rules
 from .ai import build_prompt, pick_clips
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
@@ -24,8 +25,9 @@ from .settings import Settings
 
 
 class JobQueue:
-    def __init__(self, db: DB, settings: Settings, hub: EventHub):
+    def __init__(self, db: DB, settings: Settings, hub: EventHub, home: Path | None = None):
         self.db = db
+        self.fonts = styles.fonts_dir(home) if home else None
         self.settings = settings
         self.hub = hub
         self.gpu_lock = threading.Lock()
@@ -86,8 +88,9 @@ class JobQueue:
 
     # ------------------------------------------------------------- review screen
     def edit_clip(self, cid: int, start: float | None = None, end: float | None = None,
-                  title: str | None = None) -> dict:
-        """Change a clip's range and/or hook title. Range or title changes re-render it."""
+                  title: str | None = None, style: dict | None = None, captions: list | None = None,
+                  reset_style: bool = False, reset_captions: bool = False) -> dict:
+        """Change a clip's range, hook title, style or caption text, then re-render it."""
         c = self.db.clip(cid)
         if not c:
             raise KeyError("clip not found")
@@ -99,13 +102,75 @@ class JobQueue:
         new_end = min(float(dur), float(end if end is not None else c["end"]))
         if new_end - new_start < 1:
             raise ValueError("a clip must be at least 1 second long")
-        fields = {"start": round(new_start, 2), "end": round(new_end, 2)}
+        fields: dict = {"start": round(new_start, 2), "end": round(new_end, 2)}
         if title is not None:
             fields["title"] = title.strip()
+        if reset_style:
+            fields["style"] = None
+        elif style is not None:
+            fields["style"] = styles.clean_style(style)
+        if reset_captions:
+            fields["captions"] = None
+        elif captions is not None:
+            fields["captions"] = [{"s": round(float(x["s"]), 2), "e": round(float(x["e"]), 2),
+                                   "text": str(x.get("text", "")).strip()[:300]}
+                                  for x in captions if float(x["e"]) > float(x["s"])]
         self.db.update_clip(cid, status="rendering", **fields)
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
         self.render_pool.submit(self._rerender_safe, cid)
         return self.db.clip(cid) or {}
+
+    def clip_look(self, cid: int) -> dict:
+        """What the editor needs: resolved style, the clip's own part of it, and caption lines."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        style = self.style_for(c, job)
+        segs = []
+        if job.get("workdir") and (Path(job["workdir"]) / "transcript.json").exists():
+            segs = json.loads((Path(job["workdir"]) / "transcript.json").read_text(encoding="utf-8"))
+        opts, render, _ = self._options(job) if job else ({}, engine.RenderOptions(), "")
+        pad = render.pad
+        chunks = styles.effective_chunks(segs, c["start"] - pad, c["end"] + pad, style["words"], c.get("captions"))
+        return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")),
+                "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
+                "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
+                "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity}
+                         if render.logo else None)}
+
+    def apply_style_everywhere(self, cid: int) -> int:
+        """Make this clip's style the campaign's (or, with no campaign, the project's) and
+        re-render every clip there. Returns how many clips are re-rendering."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        style = self.style_for(c, job)
+        if job.get("campaign_id"):
+            camp = self.db.campaign(job["campaign_id"])
+            rules = normalize_rules(camp["rules"] if camp else {})
+            rules["style"] = style
+            self.db.update_campaign(job["campaign_id"], rules=rules)
+            ids = self.db.campaign_clip_ids(job["campaign_id"])
+            for x in ids:
+                self.db.update_clip(x, style=None)  # inherit the campaign style
+        else:
+            ids = [x["id"] for x in self.db.clips(c["job_id"])]
+            for x in ids:
+                self.db.update_clip(x, style=style)
+        n = 0
+        for x in ids:
+            clip = self.db.clip(x)
+            if clip and clip["status"] in ("ready", "approved", "rejected", "failed"):
+                self.db.update_clip(x, status="rendering")
+                self.render_pool.submit(self._rerender_safe, x)
+                n += 1
+        for jid in {self.db.clip(x)["job_id"] for x in ids if self.db.clip(x)}:
+            self.hub.publish({"type": "clips", "job_id": jid})
+        if job.get("campaign_id"):
+            self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
+        return n
 
     def add_clip(self, jid: int, start: float, end: float, title: str = "") -> dict:
         job = self.db.job(jid)
@@ -165,13 +230,24 @@ class JobQueue:
         opts, render_opts, guidance = self._options(job)
         return job, workdir, src, segs, opts, render_opts, guidance
 
+    def style_for(self, clip: dict, job: dict | None = None) -> dict:
+        """Caption style of a clip: classic < settings < campaign < the clip's own."""
+        job = job or self.db.job(clip["job_id"]) or {}
+        r = self.settings.get()["render"]
+        app_layer = {"size": r.get("font_size"), "words": r.get("words"),
+                     **({"highlight_mode": "none"} if r.get("highlight") is False else {})}
+        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        camp_layer = normalize_rules(camp["rules"]).get("style") if camp else None
+        return styles.resolve_style(app_layer, camp_layer, clip.get("style"))
+
     def _render_one(self, cid: int, cancel=lambda: False) -> None:
         c = self.db.clip(cid)
         assert c is not None
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
-        engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel)
+        engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,
+                           style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts)
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -369,7 +445,8 @@ class JobQueue:
             self.db.update_clip(cid, status="rendering")
             try:
                 engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
-                                   clips_dir / name, render_opts, cancel)
+                                   clips_dir / name, render_opts, cancel,
+                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts)
                 self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
             except engine.Cancelled:
                 self.db.update_clip(cid, status="pending")

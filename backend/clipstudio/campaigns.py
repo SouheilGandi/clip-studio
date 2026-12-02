@@ -29,6 +29,7 @@ DEFAULT_RULES: dict = {
     "banned": [],             # words / topics / content that must not appear
     "picking_guidance": "",   # what kind of moments to pick, for the AI picker
     "other_rules": [],        # anything else worth keeping in front of the user
+    "style": {},              # caption / hook title style for every clip (styles.py), partial
 }
 
 EXTRACT_PROMPT = """You read the rules of a short-form video clipping campaign (content rewards /
@@ -125,6 +126,8 @@ def normalize_rules(d: dict | None) -> dict:
     for k in ("required_mentions", "hashtags", "banned", "other_rules"):
         out[k] = _as_list(d.get(k))
     out["picking_guidance"] = str(d.get("picking_guidance") or "").strip()[:2000]
+    from .styles import clean_style
+    out["style"] = clean_style(d.get("style") if isinstance(d.get("style"), dict) else {})
     return out
 
 

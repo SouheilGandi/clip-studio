@@ -89,6 +89,47 @@ export function byScore(a: Clip, b: Clip) {
 
 export interface Segment { s: number; e: number; text: string }
 
+export interface CaptionStyle {
+  preset: string
+  font: string
+  size: number
+  color: string
+  highlight: string
+  highlight_mode: 'color' | 'none'
+  outline_color: string
+  outline: number
+  shadow: number
+  box: boolean
+  uppercase: boolean
+  words: number
+  position: number
+  animation: 'pop' | 'none'
+  title_font: string
+  title_size: number
+  title_color: string
+  title_bg: string
+  title_position: number
+  title_duration: number
+}
+
+export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
+
+export interface ClipLook {
+  style: CaptionStyle
+  own_style: Partial<CaptionStyle>
+  edited: boolean
+  captions: CaptionLine[]
+  campaign_id: number | null
+  pad: number
+  mode: 'face' | 'blur' | 'center'
+  show_captions: boolean
+  show_title: boolean
+  logo: { pos: LogoPos; scale: number; opacity: number } | null
+}
+
+export interface StylePreset { id: string; label: string; style: CaptionStyle }
+export interface FontInfo { name: string; file: string }
+
 export interface Settings {
   work_dir: string
   whisper_model: string
@@ -161,10 +202,18 @@ export class Api {
   transcript = (jobId: number) => this.req<Segment[]>(`/jobs/${jobId}/transcript`)
   review = (clipId: number, action: 'approve' | 'reject' | 'reset') =>
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
-  editClip = (clipId: number, patch: { start?: number; end?: number; title?: string }) =>
+  editClip = (clipId: number, patch: {
+    start?: number; end?: number; title?: string; style?: Partial<CaptionStyle>; captions?: CaptionLine[]
+    reset_style?: boolean; reset_captions?: boolean
+  }) =>
     this.req<Clip>(`/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) })
   addClip = (jobId: number, start: number, end: number, title = '') =>
     this.req<Clip>(`/jobs/${jobId}/clips`, { method: 'POST', body: JSON.stringify({ start, end, title }) })
+  look = (clipId: number) => this.req<ClipLook>(`/clips/${clipId}/look`)
+  applyStyle = (clipId: number) => this.req<{ rerendering: number }>(`/clips/${clipId}/apply-style`, { method: 'POST' })
+  styles = () => this.req<{ default: CaptionStyle; presets: StylePreset[] }>('/styles')
+  fonts = () => this.req<FontInfo[]>('/fonts')
+  fontUrl = (file: string) => `${this.base}/fonts/file/${encodeURIComponent(file)}`
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }
