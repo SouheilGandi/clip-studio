@@ -25,6 +25,14 @@ def provider_status(settings: dict) -> list[dict]:
 
 def pick_clips(prompt: str, settings: dict, log: Callable[[str], None] = lambda m: None):
     """Returns (picks, provider_name). Raises ProviderError if every provider fails."""
+    return ask(prompt, settings, log, parse=parse_picks)
+
+
+def ask(prompt: str, settings: dict, log: Callable[[str], None] = lambda m: None,
+        parse: Callable[[str], object] = lambda raw: raw):
+    """Send a prompt to the first provider that answers with something `parse` accepts.
+
+    Returns (parsed answer, provider_name). Raises ProviderError if every provider fails."""
     errors = []
     for name in settings.get("ai_order") or DEFAULT_ORDER:
         p = PROVIDERS.get(name)
@@ -37,8 +45,8 @@ def pick_clips(prompt: str, settings: dict, log: Callable[[str], None] = lambda 
         log(f"asking {name}")
         try:
             raw = p.complete(prompt, settings)
-            return parse_picks(raw), name
+            return parse(raw), name
         except (ProviderError, ValueError) as e:
             errors.append(f"{name}: {e}")
             log(f"{name} failed, trying next")
-    raise ProviderError("no AI provider could pick clips. " + " | ".join(errors), retryable=False)
+    raise ProviderError("no AI provider could answer. " + " | ".join(errors), retryable=False)

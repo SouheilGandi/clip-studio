@@ -8,3 +8,5 @@ uvicorn[standard]>=0.29
 # optional, NVIDIA GPU speed-up (about 2 GB, already in the `clip` env):
 # nvidia-cublas-cu12
 # nvidia-cudnn-cu12==9.*
+# Campaign rules from PDF files
+pypdf>=4
