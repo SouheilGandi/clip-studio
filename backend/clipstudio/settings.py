@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .ai.gemini import DEFAULT_MODELS
 from .engine import RenderOptions
+from .posting import DEFAULT_SLOTS
 
 SECRET_KEYS = {"gemini_api_key"}
 
@@ -95,6 +96,7 @@ def defaults() -> dict:
         "cleanup_days": 7,           # delete source videos this many days after export (0 = never)
         "render": asdict(RenderOptions()),
         "layouts_v2": True,
+        "post_slots": list(DEFAULT_SLOTS),  # posting queue times (local), a campaign can override
     }
 
 

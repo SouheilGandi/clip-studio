@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PostPanel, RuleChecks } from '@/components/Publish'
+import { ClipPosts } from '@/components/Posting'
 import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
@@ -471,7 +472,11 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}
                     onSelect={setSelOverlay} clipLength={doc.end - doc.start} />
                 )}
-                {tab === 'post' && <PostPanel api={api} clip={clip} />}
+                {tab === 'post' && <>
+                  <ClipPosts api={api} clipId={clip.id} campaignId={job?.campaign_id ?? null} tick={tick} canPost={!!clip.path} />
+                  <div className="border-t border-line" />
+                  <PostPanel api={api} clip={clip} />
+                </>}
               </>}
             </div>
           </div>

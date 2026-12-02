@@ -53,6 +53,27 @@ CREATE TABLE IF NOT EXISTS campaigns (
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,           -- tiktok | instagram | youtube
+  name TEXT NOT NULL,               -- how you call it, e.g. @mypage
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+  account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+  account_name TEXT,                -- kept so posted links survive removing the account
+  platform TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'scheduled',  -- scheduled | posted | skipped
+  due_at REAL NOT NULL,
+  posted_at REAL,
+  url TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS posts_clip ON posts(clip_id);
+CREATE INDEX IF NOT EXISTS posts_due ON posts(status, due_at);
 """
 
 # columns added after the first release: (table, column, sql type)
@@ -67,6 +88,7 @@ MIGRATIONS = [
     ("clips", "post", "TEXT"),       # JSON: post texts {tiktok, instagram, youtube_title, youtube}
     ("clips", "exported_at", "REAL"),
     ("clips", "needs_render", "INTEGER DEFAULT 0"),  # edited since the last render (rendered on export)
+    ("campaigns", "posting", "TEXT"),  # JSON: {account_ids: [...], slots: ["14:00", ...] or []}
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
@@ -75,7 +97,8 @@ JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "op
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
                "layout", "overlays", "post", "exported_at", "needs_render"}
 JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post")
-CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
+CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path", "posting"}
+POST_FIELDS = {"status", "due_at", "posted_at", "url", "account_id", "account_name"}
 
 
 class DB:
@@ -250,8 +273,9 @@ class DB:
         bad = set(fields) - CAMPAIGN_FIELDS
         if bad:
             raise ValueError(f"unknown campaign fields {bad}")
-        if "rules" in fields and not isinstance(fields["rules"], str):
-            fields["rules"] = json.dumps(fields["rules"])
+        for k in ("rules", "posting"):
+            if k in fields and not isinstance(fields[k], str):
+                fields[k] = json.dumps(fields[k])
         fields["updated_at"] = time.time()
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self._lock:
@@ -287,6 +311,12 @@ class DB:
     def _campaign(r: sqlite3.Row) -> dict:
         d = dict(r)
         d["rules"] = json.loads(d.get("rules") or "{}")
+        try:
+            d["posting"] = json.loads(d.get("posting") or "{}")
+        except (TypeError, ValueError):
+            d["posting"] = {}
+        d["posting"] = {"account_ids": [int(x) for x in d["posting"].get("account_ids") or []],
+                        "slots": list(d["posting"].get("slots") or [])}
         return d
 
     # remembered webcam boxes (split screen)
@@ -306,3 +336,83 @@ class DB:
                 if r:
                     return {"cam": json.loads(r[0]), "split": r[1], "key": k}
         return None
+
+    # social accounts
+    def add_account(self, platform: str, name: str) -> int:
+        with self._lock:
+            cur = self.conn.execute("INSERT INTO accounts(platform, name, created_at) VALUES (?,?,?)",
+                                    (platform, name, time.time()))
+            self.conn.commit()
+            return int(cur.lastrowid)
+
+    def rename_account(self, aid: int, name: str) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE accounts SET name = ? WHERE id = ?", (name, aid))
+            self.conn.execute("UPDATE posts SET account_name = ? WHERE account_id = ?", (name, aid))
+            self.conn.commit()
+
+    def account(self, aid: int) -> dict | None:
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
+        return dict(r) if r else None
+
+    def accounts(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.conn.execute("SELECT * FROM accounts ORDER BY platform, id").fetchall()]
+
+    def delete_account(self, aid: int) -> None:
+        """Scheduled posts of the account go; posted ones (and their links) stay."""
+        with self._lock:
+            self.conn.execute("DELETE FROM posts WHERE account_id = ? AND status = 'scheduled'", (aid,))
+            self.conn.execute("DELETE FROM accounts WHERE id = ?", (aid,))
+            self.conn.commit()
+
+    # posting queue
+    def add_post(self, clip_id: int, account: dict, due_at: float) -> int:
+        now = time.time()
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO posts(clip_id, account_id, account_name, platform, due_at, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?)", (clip_id, account["id"], account["name"], account["platform"], due_at, now, now))
+            self.conn.commit()
+            return int(cur.lastrowid)
+
+    def update_post(self, pid: int, **fields) -> None:
+        bad = set(fields) - POST_FIELDS
+        if bad:
+            raise ValueError(f"unknown post fields {bad}")
+        fields["updated_at"] = time.time()
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock:
+            self.conn.execute(f"UPDATE posts SET {cols} WHERE id = ?", (*fields.values(), pid))
+            self.conn.commit()
+
+    def delete_post(self, pid: int) -> None:
+        with self._lock:
+            self.conn.execute("DELETE FROM posts WHERE id = ?", (pid,))
+            self.conn.commit()
+
+    POST_SELECT = ("SELECT p.*, c.title AS clip_title, c.job_id, c.score, c.status AS clip_status, "
+                   "j.title AS job_title, j.campaign_id, cp.name AS campaign_name FROM posts p "
+                   "JOIN clips c ON c.id = p.clip_id JOIN jobs j ON j.id = c.job_id "
+                   "LEFT JOIN campaigns cp ON cp.id = j.campaign_id ")
+
+    def post(self, pid: int) -> dict | None:
+        with self._lock:
+            r = self.conn.execute(self.POST_SELECT + "WHERE p.id = ?", (pid,)).fetchone()
+        return dict(r) if r else None
+
+    def posts(self, campaign_id: int | None = None, clip_id: int | None = None,
+              status: str | None = None, any_campaign: bool = True) -> list[dict]:
+        where, args = [], []
+        if clip_id is not None:
+            where.append("p.clip_id = ?"); args.append(clip_id)
+        if status:
+            where.append("p.status = ?"); args.append(status)
+        if campaign_id is not None:
+            where.append("j.campaign_id = ?"); args.append(campaign_id)
+        elif not any_campaign:
+            where.append("(j.campaign_id IS NULL OR cp.id IS NULL)")
+        q = self.POST_SELECT + (("WHERE " + " AND ".join(where)) if where else "") + " ORDER BY p.due_at, p.id"
+        with self._lock:
+            return [dict(r) for r in self.conn.execute(q, args).fetchall()]
