@@ -36,6 +36,26 @@ export function usePresets(api: Api) {
   return presets
 }
 
+/** Regroup caption lines to `n` words per line, the same way the backend makes automatic lines:
+ * a line also ends at punctuation or a pause longer than 0.6 s. Word timings are kept. */
+export function rechunk(lines: CaptionLine[], n: number): CaptionLine[] {
+  const words = lines.flatMap(wordsOf)
+  const out: CaptionLine[] = []
+  let cur: typeof words = []
+  words.forEach((w, i) => {
+    cur.push(w)
+    const gap = i + 1 < words.length ? words[i + 1].s - w.e : 9
+    if (cur.length >= n || /[.?!,;:]$/.test(w.w) || gap > 0.6) { out.push(toLine(cur)); cur = [] }
+  })
+  if (cur.length) out.push(toLine(cur))
+  return out
+}
+
+function toLine(ws: { w: string; s: number; e: number }[]): CaptionLine {
+  return { s: Math.round(ws[0].s * 100) / 100, e: Math.round(ws[ws.length - 1].e * 100) / 100,
+    text: ws.map((x) => x.w).join(' '), words: ws }
+}
+
 function wordsOf(line: CaptionLine) {
   if (line.words?.length && line.words.map((w) => w.w).join(' ') === line.text) return line.words
   const parts = line.text.split(/\s+/).filter(Boolean)
