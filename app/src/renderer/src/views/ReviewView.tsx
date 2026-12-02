@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check, Copy, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
 } from 'lucide-react'
-import { ACTIVE, Api, byScore, CaptionLine, CaptionStyle, Clip, ClipLook, Job, Segment } from '@/lib/api'
+import { ACTIVE, Api, byScore, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Job, Overlay, Segment } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
-import { CaptionsPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 const CLIP_TONE: Record<Clip['status'], 'neutral' | 'accent' | 'good' | 'warn' | 'bad'> = {
   pending: 'neutral', rendering: 'accent', ready: 'accent', approved: 'good', rejected: 'bad', failed: 'bad'
@@ -59,7 +59,10 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
   const [look, setLook] = useState<ClipLook | null>(null)
   const [styleDraft, setStyleDraft] = useState<CaptionStyle | null>(null)
   const [linesDraft, setLinesDraft] = useState<CaptionLine[] | null>(null)
-  const [tab, setTab] = useState<'clip' | 'style' | 'captions'>('clip')
+  const [layoutDraft, setLayoutDraft] = useState<ClipLayout | null>(null)
+  const [overlaysDraft, setOverlaysDraft] = useState<Overlay[] | null>(null)
+  const [selOverlay, setSelOverlay] = useState<number | null>(null)
+  const [tab, setTab] = useState<'clip' | 'style' | 'captions' | 'layout' | 'images'>('clip')
   const [pane, setPane] = useState<'live' | 'rendered'>('live')
   const fonts = useFonts(api)
   const presets = usePresets(api)
@@ -71,7 +74,9 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
   const rangeDirty = !!(sel && draft && (Math.abs(draft.start - sel.start) > 0.05 || Math.abs(draft.end - sel.end) > 0.05 || draft.title !== sel.title))
   const styleDirty = !!(look && styleDraft && JSON.stringify(styleDraft) !== JSON.stringify(look.style))
   const linesDirty = !!(look && linesDraft && JSON.stringify(linesDraft.map((l) => l.text)) !== JSON.stringify(look.captions.map((l) => l.text)))
-  const dirty = rangeDirty || styleDirty || linesDirty
+  const layoutDirty = !!(look && layoutDraft && JSON.stringify(layoutDraft) !== JSON.stringify(look.layout))
+  const overlaysDirty = !!(look && overlaysDraft && JSON.stringify(overlaysDraft) !== JSON.stringify(look.overlays))
+  const dirty = rangeDirty || styleDirty || linesDirty || layoutDirty || overlaysDirty
 
   // the selected clip's look (style + caption lines); reload after each re-render
   useEffect(() => {
@@ -79,12 +84,12 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
     let stale = false
     api.look(sel.id).then((l) => {
       if (stale) return
-      setLook(l); setStyleDraft(l.style); setLinesDraft(l.captions)
+      setLook(l); setStyleDraft(l.style); setLinesDraft(l.captions); setLayoutDraft(l.layout); setOverlaysDraft(l.overlays)
     }).catch(() => {})
     return () => { stale = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, sel?.id, sel?.updated_at, sel?.status])
-  useEffect(() => { setLook(null); setStyleDraft(null); setLinesDraft(null) }, [sel?.id])
+  useEffect(() => { setLook(null); setStyleDraft(null); setLinesDraft(null); setLayoutDraft(null); setOverlaysDraft(null); setSelOverlay(null) }, [sel?.id])
 
   // pick the first video that has clips waiting for review
   useEffect(() => {
@@ -168,12 +173,14 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
   const save = () => sel && draft && run(() => api.editClip(sel.id, {
     ...draft,
     ...(styleDirty && styleDraft ? { style: styleDraft } : {}),
-    ...(linesDirty && linesDraft ? { captions: linesDraft.map(({ s, e, text }) => ({ s, e, text })) } : {})
+    ...(linesDirty && linesDraft ? { captions: linesDraft.map(({ s, e, text }) => ({ s, e, text })) } : {}),
+    ...(layoutDirty && layoutDraft ? { layout: layoutDraft } : {}),
+    ...(overlaysDirty && overlaysDraft ? { overlays: overlaysDraft } : {})
   }))
   const undoAll = () => {
     if (!sel) return
     setDraft({ start: sel.start, end: sel.end, title: sel.title })
-    if (look) { setStyleDraft(look.style); setLinesDraft(look.captions) }
+    if (look) { setStyleDraft(look.style); setLinesDraft(look.captions); setLayoutDraft(look.layout); setOverlaysDraft(look.overlays) }
   }
   const applyEverywhere = () => sel && run(async () => {
     if (dirty) { await api.editClip(sel.id, { ...draft!, ...(styleDirty && styleDraft ? { style: styleDraft } : {}) }) }
@@ -261,12 +268,13 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
             <div className="grid grid-cols-[1fr_auto] gap-4 items-start">
             <Card>
               <div className="flex gap-1 border-b border-line px-3 pt-2">
-                {(['clip', 'style', 'captions'] as const).map((t) => (
+                {(['clip', 'style', 'captions', 'layout', 'images'] as const).map((t) => (
                   <button key={t} onClick={() => setTab(t)}
                     className={cn('-mb-px border-b-2 px-3 py-2 text-sm capitalize cursor-pointer',
                       tab === t ? 'border-accent text-ink' : 'border-transparent text-muted hover:text-ink')}>
-                    {t === 'clip' ? 'Clip' : t === 'style' ? 'Style' : 'Captions'}
-                    {((t === 'clip' && rangeDirty) || (t === 'style' && styleDirty) || (t === 'captions' && linesDirty)) && <span className="ml-1 text-accent">•</span>}
+                    {{ clip: 'Clip', style: 'Style', captions: 'Captions', layout: 'Layout', images: 'Images' }[t]}
+                    {((t === 'clip' && rangeDirty) || (t === 'style' && styleDirty) || (t === 'captions' && linesDirty) ||
+                      (t === 'layout' && layoutDirty) || (t === 'images' && overlaysDirty)) && <span className="ml-1 text-accent">•</span>}
                   </button>
                 ))}
               </div>
@@ -291,6 +299,14 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   ? <CaptionsPanel lines={linesDraft} onChange={setLinesDraft} edited={!!look?.edited}
                       onReset={() => run(() => api.editClip(sel.id, { reset_captions: true }))} />
                   : <p className="text-xs text-muted">{sel.status === 'rendering' ? 'Rendering…' : 'Loading…'}</p>)}
+                {tab === 'layout' && (layoutDraft && look
+                  ? <LayoutPanel api={api} jobId={job.id} clipId={sel.id} at={draft.start + 1} layout={layoutDraft}
+                      channel={look.channel} onChange={setLayoutDraft} />
+                  : <p className="text-xs text-muted">Loading…</p>)}
+                {tab === 'images' && (overlaysDraft
+                  ? <ImagesPanel api={api} overlays={overlaysDraft} onChange={setOverlaysDraft} selected={selOverlay}
+                      onSelect={setSelOverlay} clipLength={draft.end - draft.start} />
+                  : <p className="text-xs text-muted">Loading…</p>)}
                 {tab === 'clip' && <>
                 <div className="flex items-center gap-3">
                   <span className="text-xs text-muted tabular-nums">#{sel.idx.toString().padStart(2, '0')}</span>
@@ -337,11 +353,13 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   </button>
                 ))}
               </div>
-              {pane === 'live' && look && styleDraft && linesDraft ? (
+              {pane === 'live' && look && styleDraft && linesDraft && layoutDraft && overlaysDraft ? (
                 <>
                   <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={sel.updated_at}
-                    start={draft.start} end={draft.end} title={draft.title} look={look} style={styleDraft} captions={linesDraft} />
-                  <p className="mt-1 text-[11px] text-muted">{look.mode === 'face' ? 'Face follow is applied when rendering. ' : ''}Save to render the final file.</p>
+                    start={draft.start} end={draft.end} title={draft.title} look={look} style={styleDraft} captions={linesDraft}
+                    layout={layoutDraft} overlays={overlaysDraft}
+                    onOverlays={tab === 'images' ? setOverlaysDraft : undefined} selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} />
+                  <p className="mt-1 text-[11px] text-muted">{layoutDraft.mode === 'face' ? 'Face follow is applied when rendering. ' : ''}Save to render the final file.</p>
                 </>
               ) : (
                 <div className="aspect-[9/16] overflow-hidden rounded-xl border border-line bg-black">

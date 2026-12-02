@@ -61,6 +61,11 @@ class JobQueue:
             self._submit(jid)
         return ids
 
+    def is_running(self, jid: int) -> bool:
+        """True while a worker holds the job (also during "pick more", when its status can be done)."""
+        with self._lock:
+            return jid in self._running
+
     def cancel(self, jid: int) -> None:
         job = self.db.job(jid)
         if not job:
