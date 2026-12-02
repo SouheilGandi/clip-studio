@@ -15,9 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import engine
-from . import styles
+from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules
-from .ai import build_prompt, pick_clips
+from .ai import ask, build_prompt, pick_clips
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -36,6 +36,7 @@ class JobQueue:
         self._running: set[int] = set()
         self._lock = threading.Lock()
         self._last_emit: dict[int, float] = {}
+        self._stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
                                        thread_name_prefix="job")
         # single clip re-renders from the review screen run beside the main queue
@@ -48,6 +49,94 @@ class JobQueue:
             self.db.update_job(jid, status="queued", message="resumed after restart")
         for jid in self.db.jobs_with_status("queued"):
             self._submit(jid)
+        threading.Thread(target=self._cleanup_loop, daemon=True, name="cleanup").start()
+
+    def _cleanup_loop(self) -> None:
+        while True:
+            try:
+                self.cleanup()
+            except Exception:
+                traceback.print_exc()
+            if self._stop.wait(3600):
+                return
+
+    def cleanup(self) -> list[int]:
+        """Delete source videos of projects exported more than cleanup_days ago."""
+        done = publish.cleanup_sources(self.db.jobs(), float(self.settings.get().get("cleanup_days") or 0))
+        for jid in done:
+            job = self.db.job(jid)
+            if job:
+                self.db.update_job(jid, options={**job["options"], "source_deleted": True})
+                self._emit_job(jid)
+        return done
+
+    # ------------------------------------------------------------- publishing
+    def _segs(self, job: dict) -> list:
+        p = Path(job["workdir"]) / "transcript.json" if job.get("workdir") else None
+        return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else []
+
+    def checks(self, job: dict, clips: list[dict]) -> dict[int, list]:
+        """Campaign rule check for each clip of a project."""
+        if not job.get("campaign_id"):
+            return {}
+        camp = self.db.campaign(job["campaign_id"])
+        if not camp:
+            return {}
+        segs = self._segs(job)
+        _opts, render, _g = self._options(job)
+        has_logo = bool(camp.get("logo_path") and Path(camp["logo_path"]).exists())
+        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo) for c in clips}
+
+    def write_posts(self, jid: int, clip_ids: list[int] | None = None, only_missing: bool = False) -> int:
+        """Ask the AI for post texts for clips of a project. Returns how many got texts."""
+        job = self.db.job(jid)
+        if not job:
+            raise KeyError("job not found")
+        clips = [c for c in self.db.clips(jid) if c["status"] in ("ready", "approved")
+                 and (clip_ids is None or c["id"] in clip_ids) and not (only_missing and c.get("post"))]
+        if not clips:
+            return 0
+        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        lang = None
+        if job.get("workdir") and (Path(job["workdir"]) / "meta.json").exists():
+            lang = json.loads((Path(job["workdir"]) / "meta.json").read_text(encoding="utf-8")).get("language")
+        prompt = publish.post_prompt(clips, self._segs(job), (camp or {}).get("rules") or {}, lang)
+        ids = [c["id"] for c in clips]
+        try:
+            posts, _provider = ask(prompt, self.settings.get(), parse=lambda raw: publish.parse_posts(raw, ids))
+        except ProviderError as e:
+            raise ValueError(str(e))
+        for cid, post in posts.items():
+            self.db.update_clip(cid, post=post)
+        self.hub.publish({"type": "clips", "job_id": jid})
+        return len(posts)
+
+    def export(self, job_ids: list[int], folder_name: str, write_posts: bool = True) -> dict:
+        """Copy approved clips of these projects (with post texts) into the export folder."""
+        s = self.settings.get()
+        root = Path(s.get("export_dir") or (Path(s["work_dir"]) / "exports"))
+        dest = root / engine.slug(folder_name, 60)
+        picked, failed_posts = [], 0
+        for jid in job_ids:
+            job = self.db.job(jid)
+            if not job:
+                continue
+            if write_posts:
+                try:
+                    self.write_posts(jid, [c["id"] for c in self.db.clips(jid) if c["status"] == "approved"],
+                                     only_missing=True)
+                except ValueError:
+                    failed_posts += 1
+            picked += [(c, job) for c in self.db.clips(jid) if c["status"] == "approved"]
+        files = publish.export_clips(picked, dest)
+        now = time.time()
+        for c, job in picked:
+            self.db.update_clip(c["id"], exported_at=now)
+        for jid in {job["id"] for _c, job in picked}:
+            job = self.db.job(jid)
+            self.db.update_job(jid, options={**job["options"], "exported_at": now})
+            self.hub.publish({"type": "clips", "job_id": jid})
+        return {"folder": str(dest), "count": len(files), "posts_failed": failed_posts}
 
     def add(self, sources: list[str], options: dict, campaign_id: int | None = None) -> list[int]:
         ids = []
@@ -87,6 +176,7 @@ class JobQueue:
         self._submit(jid)
 
     def shutdown(self) -> None:
+        self._stop.set()
         with self._lock:
             self._cancel.update(self._running)
         self.pool.shutdown(wait=False, cancel_futures=True)

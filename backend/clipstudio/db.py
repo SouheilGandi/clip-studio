@@ -64,14 +64,16 @@ MIGRATIONS = [
     ("clips", "layout", "TEXT"),     # JSON: {mode, cam, split} for this clip
     ("clips", "overlays", "TEXT"),   # JSON: images on this clip [{file, x, y, w, opacity, s, e}]
     ("jobs", "channel", "TEXT"),     # uploader / streamer, to remember their webcam box
+    ("clips", "post", "TEXT"),       # JSON: post texts {tiktok, instagram, youtube_title, youtube}
+    ("clips", "exported_at", "REAL"),
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
-               "layout", "overlays"}
-JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays")
+               "layout", "overlays", "post", "exported_at"}
+JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
 
 

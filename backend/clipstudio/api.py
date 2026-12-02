@@ -35,6 +35,23 @@ class ClipEdit(BaseModel):
     overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
 
 
+class PostTexts(BaseModel):
+    tiktok: str = ""
+    instagram: str = ""
+    youtube_title: str = ""
+    youtube: str = ""
+
+
+class WritePosts(BaseModel):
+    clip_ids: list[int] | None = None
+
+
+class ExportReq(BaseModel):
+    campaign_id: int | None = None   # all projects of a campaign
+    job_id: int | None = None        # or one project
+    write_posts: bool = True         # write missing post texts first
+
+
 class AssetSource(BaseModel):
     path: str  # an image on this computer
 
@@ -139,7 +156,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         job = db.job(jid)
         if not job:
             raise HTTPException(404, "job not found")
-        return {**job, "clips": db.clips(jid)}
+        clips = db.clips(jid)
+        checks = queue.checks(job, clips)
+        return {**job, "clips": [{**c, "checks": checks.get(c["id"], [])} for c in clips]}
 
     @app.patch("/jobs/{jid}")
     def edit_job(jid: int, body: JobEdit):
@@ -211,6 +230,39 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     def edit_clip(cid: int, body: ClipEdit):
         return _guard(queue.edit_clip, cid, body.start, body.end, body.title, body.style, body.captions,
                       body.reset_style, body.reset_captions, body.layout, body.overlays)
+
+    @app.put("/clips/{cid}/post")
+    def set_post(cid: int, body: PostTexts):
+        c = db.clip(cid)
+        if not c:
+            raise HTTPException(404, "clip not found")
+        db.update_clip(cid, post=body.model_dump())
+        hub.publish({"type": "clips", "job_id": c["job_id"]})
+        return db.clip(cid)
+
+    @app.post("/jobs/{jid}/post-texts")
+    def write_posts(jid: int, body: WritePosts):
+        return {"written": _guard(queue.write_posts, jid, body.clip_ids)}
+
+    @app.post("/export")
+    def export(body: ExportReq):
+        if body.job_id is not None:
+            job = db.job(body.job_id)
+            if not job:
+                raise HTTPException(404, "job not found")
+            camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            ids, name = [body.job_id], (camp or {}).get("name") or "No campaign"
+        elif body.campaign_id is not None:
+            camp = db.campaign(body.campaign_id)
+            if not camp:
+                raise HTTPException(404, "campaign not found")
+            ids, name = [j["id"] for j in db.jobs() if j.get("campaign_id") == body.campaign_id], camp["name"]
+        else:
+            ids, name = [j["id"] for j in db.jobs() if not j.get("campaign_id")], "No campaign"
+        r = queue.export(ids, name, body.write_posts)
+        if not r["count"]:
+            raise HTTPException(400, "no approved clips to export yet")
+        return r
 
     @app.post("/clips/{cid}/detect-cam")
     def detect_cam(cid: int):

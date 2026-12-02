@@ -144,6 +144,17 @@ export function SettingsView({ api, onSaved, onRestart }: { api: Api; onSaved: (
               <Button onClick={async () => { const [p] = await window.desktop.pickFiles('folder'); if (p) set('work_dir', p) }}><FolderOpen size={16} /></Button>
             </div>
           </div>
+          <div className="col-span-2">
+            <Label hint="Approved clips and their post texts land here, one folder per campaign. Empty = work folder\exports">Export folder</Label>
+            <div className="flex gap-2">
+              <Input value={s.export_dir} placeholder={`${s.work_dir}\\exports`} onChange={(e) => set('export_dir', e.target.value)} />
+              <Button onClick={async () => { const [p] = await window.desktop.pickFiles('folder'); if (p) set('export_dir', p) }}><FolderOpen size={16} /></Button>
+            </div>
+          </div>
+          <div>
+            <Label hint="Clips are never deleted. 0 = keep sources forever">Delete source videos after export (days)</Label>
+            <Input type="number" min={0} max={365} value={s.cleanup_days} onChange={(e) => set('cleanup_days', Math.max(0, Number(e.target.value) || 0))} />
+          </div>
         </CardBody>
       </Card>
 

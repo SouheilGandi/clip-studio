@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Check, Copy, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
+  AlertTriangle, Check, Copy, FolderOpen, Loader2, Minus, Play, Plus, RotateCcw, Save, Sparkles, Undo2, X
 } from 'lucide-react'
 import { ACTIVE, Api, byScore, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Job, Overlay, Segment } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
+import { ExportButton, PostPanel, RuleChecks } from '@/components/Publish'
 import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 const CLIP_TONE: Record<Clip['status'], 'neutral' | 'accent' | 'good' | 'warn' | 'bad'> = {
@@ -62,7 +63,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
   const [layoutDraft, setLayoutDraft] = useState<ClipLayout | null>(null)
   const [overlaysDraft, setOverlaysDraft] = useState<Overlay[] | null>(null)
   const [selOverlay, setSelOverlay] = useState<number | null>(null)
-  const [tab, setTab] = useState<'clip' | 'style' | 'captions' | 'layout' | 'images'>('clip')
+  const [tab, setTab] = useState<'clip' | 'style' | 'captions' | 'layout' | 'images' | 'post'>('clip')
   const [pane, setPane] = useState<'live' | 'rendered'>('live')
   const fonts = useFonts(api)
   const presets = usePresets(api)
@@ -233,6 +234,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                 title="Ask the AI for more clips, avoiding the ones you already have">
                 {busyJob ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} Pick more
               </Button>
+              <ExportButton api={api} jobId={job.id} />
               {job.workdir && <Button size="sm" variant="ghost" title="Open folder" onClick={() => window.desktop.openPath(job.workdir!)}><FolderOpen size={14} /></Button>}
             </div>
           </div>
@@ -268,11 +270,11 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
             <div className="grid grid-cols-[1fr_auto] gap-4 items-start">
             <Card>
               <div className="flex gap-1 border-b border-line px-3 pt-2">
-                {(['clip', 'style', 'captions', 'layout', 'images'] as const).map((t) => (
+                {(['clip', 'style', 'captions', 'layout', 'images', 'post'] as const).map((t) => (
                   <button key={t} onClick={() => setTab(t)}
                     className={cn('-mb-px border-b-2 px-3 py-2 text-sm capitalize cursor-pointer',
                       tab === t ? 'border-accent text-ink' : 'border-transparent text-muted hover:text-ink')}>
-                    {{ clip: 'Clip', style: 'Style', captions: 'Captions', layout: 'Layout', images: 'Images' }[t]}
+                    {{ clip: 'Clip', style: 'Style', captions: 'Captions', layout: 'Layout', images: 'Images', post: 'Post' }[t]}
                     {((t === 'clip' && rangeDirty) || (t === 'style' && styleDirty) || (t === 'captions' && linesDirty) ||
                       (t === 'layout' && layoutDirty) || (t === 'images' && overlaysDirty)) && <span className="ml-1 text-accent">•</span>}
                   </button>
@@ -307,6 +309,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   ? <ImagesPanel api={api} overlays={overlaysDraft} onChange={setOverlaysDraft} selected={selOverlay}
                       onSelect={setSelOverlay} clipLength={draft.end - draft.start} />
                   : <p className="text-xs text-muted">Loading…</p>)}
+                {tab === 'post' && <PostPanel api={api} clip={sel} />}
                 {tab === 'clip' && <>
                 <div className="flex items-center gap-3">
                   <span className="text-xs text-muted tabular-nums">#{sel.idx.toString().padStart(2, '0')}</span>
@@ -315,6 +318,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                   <Badge tone={CLIP_TONE[sel.status]}>{CLIP_LABEL[sel.status]}</Badge>
                 </div>
                 {sel.why && <p className="text-xs text-muted">AI: {sel.why}</p>}
+                <RuleChecks checks={sel.checks} />
                 <div className="flex flex-wrap items-center gap-6">
                   {(['start', 'end'] as const).map((k) => (
                     <div key={k} className="flex items-center gap-1.5">
@@ -386,6 +390,7 @@ export function ReviewView({ api, jobs, tick, jobId: fixedJobId }: { api: Api; j
                 <span className={cn('h-2 w-2 shrink-0 rounded-full',
                   c.status === 'approved' ? 'bg-good' : c.status === 'rejected' || c.status === 'failed' ? 'bg-bad' : c.status === 'ready' ? 'bg-accent' : 'bg-muted')} />
                 {c.score != null && <span className="tabular-nums font-semibold text-muted">{c.score}</span>}
+                {c.checks?.some((k) => !k.ok) && <AlertTriangle size={12} className="shrink-0 text-warn" />}
                 <span className="truncate">{c.title || 'Untitled'}</span>
               </button>
             ))}
