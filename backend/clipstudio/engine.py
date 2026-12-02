@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import styles
+
 OUT_W, OUT_H = 1080, 1920
 
 Progress = Callable[[float, str], None]  # (fraction 0..1, message)
@@ -157,60 +159,7 @@ def transcript_lines(segs) -> str:
 
 
 # ----------------------------------------------------------------- CAPTIONS (.ass)
-def ass_header(font: str, size: int) -> str:
-    return f"""[Script Info]
-ScriptType: v4.00+
-PlayResX: {OUT_W}
-PlayResY: {OUT_H}
-WrapStyle: 0
-ScaledBorderAndShadow: yes
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,7,3,2,60,60,560,1
-Style: Hook,{font},{int(size*0.8)},&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,18,0,8,80,80,260,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-
-
-def ass_t(sec: float) -> str:
-    sec = max(0.0, sec)
-    h, r = divmod(sec, 3600)
-    m, s = divmod(r, 60)
-    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
-
-
-def ass_escape(t: str) -> str:
-    return t.replace("\\", "").replace("{", "(").replace("}", ")")
-
-
-def build_captions(segs, start, end, title, path, font, size, words_per_line, highlight) -> None:
-    words = [w for s in segs for w in s["words"] if w["e"] > start and w["s"] < end]
-    chunks, cur = [], []
-    for i, w in enumerate(words):
-        cur.append(w)
-        gap = (words[i + 1]["s"] - w["e"]) if i + 1 < len(words) else 9
-        if len(cur) >= words_per_line or re.search(r"[.?!,;:]$", w["w"]) or gap > 0.6:
-            chunks.append(cur)
-            cur = []
-    if cur:
-        chunks.append(cur)
-    hl = "&H0000E5FF&"  # yellow-ish (BGR)
-    ev = []
-    for c in chunks:
-        for j, w in enumerate(c):
-            s = w["s"] - start
-            e = (c[j + 1]["s"] if j + 1 < len(c) else w["e"] + 0.15) - start
-            parts = []
-            for k, x in enumerate(c):
-                t = ass_escape(x["w"].upper())
-                parts.append(f"{{\\c{hl}}}{t}{{\\c&HFFFFFF&}}" if (k == j and highlight) else t)
-            ev.append(f"Dialogue: 0,{ass_t(s)},{ass_t(min(e, end - start))},Cap,,0,0,0,,{' '.join(parts)}")
-    if title:
-        ev.append(f"Dialogue: 1,{ass_t(0)},{ass_t(3.5)},Hook,,0,0,0,,{ass_escape(title)}")
-    Path(path).write_text(ass_header(font, size) + "\n".join(ev) + "\n", encoding="utf-8")
+# Styles, caption lines and the .ass writer live in styles.py.
 
 
 # ----------------------------------------------------------------- FACE-FOLLOW CROP
@@ -309,9 +258,23 @@ def logo_filter(base: str, logo_input: int, opts: RenderOptions) -> str:
             f"[{base}][lg]overlay=x={x}:y={y}:format=auto[v]")
 
 
+def _filter_path(p: Path, cwd: Path) -> str:
+    """A path ffmpeg's filter parser accepts: relative if possible (no drive colon), else escaped."""
+    try:
+        rel = os.path.relpath(p, cwd)
+        return rel.replace("\\", "/")
+    except ValueError:  # different drive on Windows
+        return str(p).replace("\\", "/").replace(":", "\\:")
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
-                opts: RenderOptions, cancel: Callable[[], bool] = lambda: False) -> Path:
-    """Cut [start, end] from src into a 1080x1920 captioned clip at out_path."""
+                opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
+                style: Optional[dict] = None, captions: Optional[list] = None,
+                fonts: Optional[Path] = None) -> Path:
+    """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
+
+    `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
+    caption lines (None = automatic), `fonts` a folder of font files for libass."""
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
     s = max(0.0, start - opts.pad)
@@ -325,9 +288,14 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     try:
         _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{dur:.2f}",
               "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-c:a", "aac", tmp], cancel)
-        build_captions(segs, s, e, title if opts.title else "", out / ass_name,
-                       opts.font, opts.font_size, opts.words, opts.highlight)
-        subs = f"ass={ass_name}" if opts.captions else "null"
+        if style is None:  # old callers: build a style from the render options
+            style = styles.resolve_style({"size": opts.font_size, "words": opts.words,
+                                          "highlight_mode": "color" if opts.highlight else "none"})
+        chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
+        (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
+                                    encoding="utf-8")
+        fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
+        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title)) else "null"
         final = out_path.name
         logo = Path(opts.logo) if opts.logo else None
         if logo and not logo.exists():
