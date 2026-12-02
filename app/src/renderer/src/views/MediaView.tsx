@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ArrowLeft, ChevronRight, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2 } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
 import { ACTIVE, Api, Campaign, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardBody } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/field'
 import { CampaignSettings } from '@/views/CampaignSettings'
+import { DeleteCampaignDialog } from '@/components/DeleteCampaignDialog'
 import { ReviewView } from '@/views/ReviewView'
 
 /** null = "No campaign" bucket */
@@ -18,7 +19,9 @@ function ScorePill({ score }: { score?: number | null }) {
   return <span className={cn('rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums', tone)} title="Best AI score">{score}</span>
 }
 
-function CampaignCard({ api, campaign, jobs, onOpen }: { api: Api; campaign: Campaign | null; jobs: Job[]; onOpen: () => void }) {
+function CampaignCard({ api, campaign, jobs, onOpen, onDelete }: {
+  api: Api; campaign: Campaign | null; jobs: Job[]; onOpen: () => void; onDelete?: () => void
+}) {
   const clips = jobs.reduce((n, j) => n + (j.clip_counts?.total ?? 0), 0)
   const toReview = jobs.reduce((n, j) => n + (j.clip_counts?.ready ?? 0), 0)
   const running = jobs.some((j) => ACTIVE.includes(j.status) || j.status === 'queued')
@@ -38,6 +41,12 @@ function CampaignCard({ api, campaign, jobs, onOpen }: { api: Api; campaign: Cam
                 {campaign ? campaign.rules.summary || (campaign.rules_text ? 'Rules saved' : 'No rules yet') : 'Videos not tied to a campaign'}
               </div>
             </div>
+            {onDelete && (
+              <span role="button" title="Delete campaign" onClick={(e) => { e.stopPropagation(); onDelete() }}
+                className="rounded-md p-1 text-muted opacity-0 transition-opacity hover:bg-bad/15 hover:text-bad group-hover:opacity-100">
+                <Trash2 size={15} />
+              </span>
+            )}
             <ChevronRight size={16} className="mt-1 text-muted group-hover:text-ink" />
           </div>
           <div className="mt-auto flex flex-wrap items-center gap-2 text-[11px] text-muted">
@@ -93,6 +102,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
   const [newName, setNewName] = useState('')
   const [tab, setTab] = useState<'projects' | 'settings'>('projects')
   const [err, setErr] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<Campaign | null>(null)
 
   const byCampaign = useMemo(() => {
     const m = new Map<number | null, Job[]>()
@@ -114,6 +124,11 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       setErr(e instanceof Error ? e.message : String(e))
     }
   }
+
+  const dialog = deleting && (
+    <DeleteCampaignDialog api={api} campaign={deleting} projects={(byCampaign.get(deleting.id) ?? []).length}
+      onClose={() => setDeleting(null)} onDeleted={() => { setDeleting(null); setPlace({ kind: 'home' }) }} />
+  )
 
   if (place.kind === 'project') {
     const job = jobs.find((j) => j.id === place.jobId)
@@ -145,7 +160,12 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
           <span className="text-muted">/</span>
           <span className="font-medium">{camp?.name ?? 'No campaign'}</span>
           {camp && (
-            <div className="ml-auto flex rounded-lg border border-line p-0.5 text-sm">
+            <Button size="sm" variant="ghost" className="ml-auto text-muted hover:text-bad" title="Delete campaign" onClick={() => setDeleting(camp)}>
+              <Trash2 size={14} /> Delete
+            </Button>
+          )}
+          {camp && (
+            <div className="flex rounded-lg border border-line p-0.5 text-sm">
               {(['projects', 'settings'] as const).map((t) => (
                 <button key={t} onClick={() => setTab(t)}
                   className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 cursor-pointer', tab === t ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
@@ -157,7 +177,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
           )}
         </div>
         {camp && tab === 'settings' ? (
-          <CampaignSettings key={camp.id} api={api} campaign={camp} onDeleted={() => setPlace({ kind: 'home' })} />
+          <CampaignSettings key={camp.id} api={api} campaign={camp} onDelete={() => setDeleting(camp)} />
         ) : projects.length ? (
           <div className="space-y-2">
             {projects.map((j) => (
@@ -172,6 +192,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
           </CardBody></Card>
         )}
         {err && <p className="text-xs text-bad">{err}</p>}
+        {dialog}
       </div>
     )
   }
@@ -188,12 +209,14 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
         {campaigns.map((c) => (
           <CampaignCard key={c.id} api={api} campaign={c} jobs={byCampaign.get(c.id) ?? []}
-            onOpen={() => { setTab('projects'); setPlace({ kind: 'campaign', id: c.id }) }} />
+            onOpen={() => { setTab('projects'); setPlace({ kind: 'campaign', id: c.id }) }}
+            onDelete={() => setDeleting(c)} />
         ))}
         {(unassigned.length > 0 || campaigns.length === 0) && (
           <CampaignCard api={api} campaign={null} jobs={unassigned} onOpen={() => setPlace({ kind: 'campaign', id: null })} />
         )}
       </div>
+      {dialog}
     </div>
   )
 }

@@ -135,7 +135,7 @@ function LogoCard({ api, campaign, rules, setRules }: {
 }
 
 /** Rules (pasted or PDF, read by the AI into a checklist you confirm) and logo of one campaign. */
-export function CampaignSettings({ api, campaign, onDeleted }: { api: Api; campaign: Campaign; onDeleted: () => void }) {
+export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campaign: Campaign; onDelete: () => void }) {
   const [name, setName] = useState(campaign.name)
   const [rulesText, setRulesText] = useState(campaign.rules_text)
   const [rules, setRules] = useState<CampaignRules>(campaign.rules)
@@ -187,12 +187,6 @@ export function CampaignSettings({ api, campaign, onDeleted }: { api: Api; campa
     } finally {
       setSaving(false)
     }
-  }
-
-  async function remove() {
-    if (!window.confirm(`Delete campaign "${campaign.name}"? Its projects and clips stay, under "No campaign".`)) return
-    await api.deleteCampaign(campaign.id)
-    onDeleted()
   }
 
   return (
@@ -306,7 +300,7 @@ export function CampaignSettings({ api, campaign, onDeleted }: { api: Api; campa
         {dirty && <Button variant="ghost" onClick={() => { setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules); setFromAi(false) }}>
           <Undo2 size={15} /> Undo changes</Button>}
         {saved && <span className="text-xs text-good">Saved. New clips and re-renders use it.</span>}
-        <Button variant="danger" className="ml-auto" onClick={remove}><Trash2 size={15} /> Delete campaign</Button>
+        <Button variant="danger" className="ml-auto" onClick={onDelete}><Trash2 size={15} /> Delete campaign</Button>
       </div>
     </div>
   )
