@@ -105,6 +105,8 @@ def test_source_and_transcript(done_job):
 def test_campaign_clip_list_and_thumbnail(done_job):
     client, jid = done_job
     clips = client.get("/clips").json()  # projects without a campaign
+    assert client.get(f"/clips/{clips[0]['id']}").json()["job_id"] == jid
+    assert client.get("/clips/99999").status_code == 404
     assert [c["job_id"] for c in clips] == [jid] and clips[0]["job_title"]
     r = client.get(f"/clips/{clips[0]['id']}/thumb")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
