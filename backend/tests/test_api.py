@@ -79,3 +79,11 @@ def test_cancel_queued_job(tmp_path, sample_video):
         client.post(f"/jobs/{jid}/cancel")
         assert client.get(f"/jobs/{jid}").json()["status"] == "cancelled"
         assert client.delete(f"/jobs/{jid}").status_code == 200
+
+
+def test_app_quit_asks_backend_to_exit(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(api, "_exit_soon", lambda: called.append(True))
+    with TestClient(api.create_app(home=tmp_path / "home")) as client:
+        assert client.post("/app/quit").json() == {"ok": True}
+    assert called == [True]
