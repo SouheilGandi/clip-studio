@@ -125,3 +125,38 @@ def test_cut_silences_and_fillers_on_render(tmp_path, sample_video, monkeypatch)
         clip = _wait_clips(client, jid)[0]
         assert clip["status"] == "ready", clip
         assert 2.4 < engine.probe_duration(clip["path"]) < 3.0
+
+
+def test_framing_endpoint_and_campaign_layout(tmp_path, sample_video, monkeypatch):
+    from conftest import FAKE_SEGS
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
+                        '[{"start": 1, "end": 5, "title": "", "score": 50}, {"start": 6, "end": 10, "title": "", "score": 40}]')
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "encoder": "x264", "mode": "face",
+                                                 "captions": False, "title": False}})
+        camp = client.post("/campaigns", json={"name": "Pods"}).json()["id"]
+        jid = client.post("/jobs", json={"sources": [str(sample_video)], "campaign_id": camp}).json()["ids"][0]
+        clips = _wait_clips(client, jid)
+        assert all(c["status"] == "ready" for c in clips), clips
+        workdir = client.get(f"/jobs/{jid}").json()["workdir"]
+        from pathlib import Path
+        assert len(list((Path(workdir) / "framing").glob("framing_*.json"))) == 2  # analysed while processing
+        f = client.post(f"/clips/{clips[0]['id']}/framing", json={"subject": None}).json()
+        assert f["W"] == 1280 and f["H"] == 720 and len(f["path"]) > 40 and f["bars"]["w"] == 1.0
+        assert client.post(f"/clips/{clips[0]['id']}/framing", json={"subject": {"t": 2, "x": 0.5, "y": 0.5}}).status_code == 200
+        # manual framing is kept on the clip
+        r = client.patch(f"/clips/{clips[0]['id']}", json={"layout": {
+            "mode": "blur", "bg": "black", "frame": {"x": 0.5, "y": 0.4, "zoom": 1.1}}})
+        assert r.status_code == 200
+        look = client.get(f"/clips/{clips[0]['id']}/look").json()["layout"]
+        assert look["mode"] == "blur" and look["bg"] == "black" and look["frame"]["zoom"] == 1.1
+        # ... and becomes the campaign default for every clip
+        assert client.post(f"/clips/{clips[0]['id']}/apply-layout").json()["updated"] == 2
+        rules = client.get(f"/campaigns/{camp}").json()["rules"]
+        assert rules["layout"] == {"mode": "blur", "bg": "black", "bg_color": "#101014", "seam": True, "split": 0.4}
+        other = client.get(f"/clips/{clips[1]['id']}/look").json()["layout"]
+        assert other["mode"] == "blur" and other["bg"] == "black" and other["frame"] is None

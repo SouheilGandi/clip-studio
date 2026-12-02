@@ -4,7 +4,7 @@ export type JobStatus =
   | 'queued' | 'downloading' | 'transcribing' | 'picking' | 'rendering' | 'done' | 'failed' | 'cancelled'
 
 export interface RenderOptions {
-  mode: 'face' | 'blur' | 'center'
+  mode: LayoutMode
   font: string
   font_size: number
   words: number
@@ -131,7 +131,26 @@ export interface CaptionLine { s: number; e: number; text: string; words?: { w: 
 
 export interface CamBox { x: number; y: number; w: number; h: number }
 export type LayoutMode = 'face' | 'blur' | 'center' | 'split'
-export interface ClipLayout { mode: LayoutMode; cam: CamBox | null; split: number }
+/** Manual framing from the preview. face/center: centre of the 9:16 window in the source (0-1) + zoom.
+ *  blur: x = part of the video shown, y = its height on screen, zoom = its width. split: the gameplay window. */
+export interface Frame { x: number | null; y: number | null; zoom: number }
+export interface Subject { t: number; x: number; y: number }
+export type Background = 'blur' | 'color' | 'black'
+export interface ClipLayout {
+  mode: LayoutMode; cam: CamBox | null; split: number
+  frame?: Frame | null; subject?: Subject | null
+  bg?: Background; bg_color?: string; seam?: boolean
+}
+/** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
+export interface Framing {
+  W: number; H: number; fps: number; a: number
+  bars: CamBox
+  cuts: number[]
+  cam: CamBox | null
+  cam_kind: 'cam' | 'fullcam' | 'none'
+  path: [number, number, number, number][]  // [t, cx, cy, snap]
+  tracks: { id: number; f: [number, number, number, number, number][] }[]  // [t, x, y, w, h]
+}
 export interface Overlay { file: string; x: number; y: number; w: number; opacity: number; s: number | null; e: number | null }
 
 export interface ClipLook {
@@ -145,7 +164,7 @@ export interface ClipLook {
   words?: { w: string; s: number; e: number }[]
   campaign_id: number | null
   pad: number
-  mode: 'face' | 'blur' | 'center'
+  mode: LayoutMode
   show_captions: boolean
   show_title: boolean
   logo: { pos: LogoPos; scale: number; opacity: number } | null
@@ -236,7 +255,10 @@ export class Api {
   addClip = (jobId: number, start: number, end: number, title = '') =>
     this.req<Clip>(`/jobs/${jobId}/clips`, { method: 'POST', body: JSON.stringify({ start, end, title }) })
   detectCam = (clipId: number) =>
-    this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
+    this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' | 'moved' | 'fullcam' | 'clip' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
+  framing = (clipId: number, subject: Subject | null = null) =>
+    this.req<Framing>(`/clips/${clipId}/framing`, { method: 'POST', body: JSON.stringify({ subject }) })
+  applyLayout = (clipId: number) => this.req<{ updated: number }>(`/clips/${clipId}/apply-layout`, { method: 'POST' })
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
   addAssetData = (pngDataUrl: string) =>
     this.req<{ file: string }>('/assets/data', { method: 'POST', body: JSON.stringify({ png_base64: pngDataUrl }) })

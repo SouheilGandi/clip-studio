@@ -80,6 +80,7 @@ def defaults() -> dict:
         "whisper_model": "small",
         "language": None,            # None = auto-detect; "en", "fr", "ar" ... to force
         "device": "auto",            # auto | cuda | cpu
+        "max_height": 2160,          # sharpest download kept (a 9:16 crop of 1080p looks soft)
         "ai_order": ["claude", "gemini"],
         "claude_path": "",           # empty = find `claude` on PATH
         "claude_model": "",          # empty = Claude Code default
