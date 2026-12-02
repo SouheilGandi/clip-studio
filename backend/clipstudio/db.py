@@ -53,12 +53,15 @@ CREATE TABLE IF NOT EXISTS campaigns (
 MIGRATIONS = [
     ("jobs", "campaign_id", "INTEGER REFERENCES campaigns(id) ON DELETE SET NULL"),
     ("clips", "score", "INTEGER"),
+    ("clips", "style", "TEXT"),      # JSON: this clip's own caption/title style (partial)
+    ("clips", "captions", "TEXT"),   # JSON: caption lines you edited [{s, e, text}]
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id"}
-CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score"}
+CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions"}
+JSON_CLIP_FIELDS = ("style", "captions")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
 
 
@@ -168,6 +171,9 @@ class DB:
         bad = set(fields) - CLIP_FIELDS
         if bad:
             raise ValueError(f"unknown clip fields {bad}")
+        for k in JSON_CLIP_FIELDS:
+            if k in fields and fields[k] is not None and not isinstance(fields[k], str):
+                fields[k] = json.dumps(fields[k], ensure_ascii=False)
         fields["updated_at"] = time.time()
         cols = ", ".join(f'"{k}" = ?' for k in fields)
         with self._lock:
@@ -176,13 +182,29 @@ class DB:
 
     def clips(self, job_id: int) -> list[dict]:
         with self._lock:
-            return [dict(r) for r in self.conn.execute(
+            return [self._clip(r) for r in self.conn.execute(
                 "SELECT * FROM clips WHERE job_id = ? ORDER BY idx", (job_id,)).fetchall()]
 
     def clip(self, clip_id: int) -> dict | None:
         with self._lock:
             r = self.conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
-        return dict(r) if r else None
+        return self._clip(r) if r else None
+
+    def campaign_clip_ids(self, campaign_id: int) -> list[int]:
+        with self._lock:
+            return [r[0] for r in self.conn.execute(
+                "SELECT c.id FROM clips c JOIN jobs j ON j.id = c.job_id WHERE j.campaign_id = ?",
+                (campaign_id,)).fetchall()]
+
+    @staticmethod
+    def _clip(r: sqlite3.Row) -> dict:
+        d = dict(r)
+        for k in JSON_CLIP_FIELDS:
+            try:
+                d[k] = json.loads(d[k]) if d.get(k) else None
+            except (TypeError, ValueError):
+                d[k] = None
+        return d
 
     # campaigns
     def add_campaign(self, name: str) -> int:
