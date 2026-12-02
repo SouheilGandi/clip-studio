@@ -33,6 +33,11 @@ class ClipEdit(BaseModel):
     reset_captions: bool = False     # back to automatic captions
     layout: dict | None = None       # {mode: face|blur|center|split, cam: {x,y,w,h}, split}
     overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
+    render: bool = False             # rebuild the video now (default: on export)
+
+
+class CleanCaptions(BaseModel):
+    captions: list[dict] | None = None  # the lines shown in the editor (default: saved ones)
 
 
 class PostTexts(BaseModel):
@@ -50,6 +55,7 @@ class ExportReq(BaseModel):
     campaign_id: int | None = None   # all projects of a campaign
     job_id: int | None = None        # or one project
     write_posts: bool = True         # write missing post texts first
+    clip_ids: list[int] | None = None  # only these clips (picked on the grid), approved or not
 
 
 class AssetSource(BaseModel):
@@ -229,7 +235,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.patch("/clips/{cid}")
     def edit_clip(cid: int, body: ClipEdit):
         return _guard(queue.edit_clip, cid, body.start, body.end, body.title, body.style, body.captions,
-                      body.reset_style, body.reset_captions, body.layout, body.overlays)
+                      body.reset_style, body.reset_captions, body.layout, body.overlays, body.render)
 
     @app.put("/clips/{cid}/post")
     def set_post(cid: int, body: PostTexts):
@@ -259,7 +265,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
             ids, name = [j["id"] for j in db.jobs() if j.get("campaign_id") == body.campaign_id], camp["name"]
         else:
             ids, name = [j["id"] for j in db.jobs() if not j.get("campaign_id")], "No campaign"
-        r = queue.export(ids, name, body.write_posts)
+        if body.clip_ids is not None:
+            ids = sorted({c["job_id"] for x in body.clip_ids if (c := db.clip(x))})
+        r = queue.export(ids, name, body.write_posts, body.clip_ids)
         if not r["count"]:
             raise HTTPException(400, "no approved clips to export yet")
         return r
@@ -294,7 +302,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     @app.post("/clips/{cid}/apply-style")
     def apply_style(cid: int):
-        return {"rerendering": _guard(queue.apply_style_everywhere, cid)}
+        return {"updated": _guard(queue.apply_style_everywhere, cid)}
 
     # styles + fonts (for the editor and its live preview)
     @app.get("/styles")
@@ -313,6 +321,38 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if not p.is_file() or p.suffix.lower() not in (".ttf", ".otf"):
             raise HTTPException(404, "font not found")
         return FileResponse(p, media_type="font/ttf" if p.suffix.lower() == ".ttf" else "font/otf")
+
+    @app.get("/clips")
+    def list_clips(campaign_id: int | None = None):
+        """All clips of a campaign (no campaign_id = projects without a campaign), best first."""
+        clips = db.campaign_clips(campaign_id)
+        clips.sort(key=lambda c: (-(c["score"] if c["score"] is not None else -1), c["job_id"], c["idx"]))
+        return clips
+
+    @app.get("/clips/{cid}")
+    def get_clip(cid: int):
+        c = db.clip(cid)
+        if not c:
+            raise HTTPException(404, "clip not found")
+        return c
+
+    @app.get("/clips/{cid}/thumb")
+    def clip_thumb(cid: int):
+        try:
+            p = queue.thumbnail(cid)
+        except KeyError as e:
+            raise HTTPException(404, str(e).strip("'"))
+        except RuntimeError as e:
+            raise HTTPException(500, str(e))
+        return FileResponse(p, media_type="image/jpeg")
+
+    @app.post("/clips/{cid}/suggest-titles")
+    def suggest_titles(cid: int):
+        return {"titles": _guard(queue.suggest_titles, cid)}
+
+    @app.post("/clips/{cid}/clean-captions")
+    def clean_captions(cid: int, body: CleanCaptions):
+        return {"captions": _guard(queue.clean_captions, cid, body.captions)}
 
     @app.post("/clips/{cid}/{action}")
     def review_clip(cid: int, action: str):

@@ -356,6 +356,14 @@ def _filter_path(p: Path, cwd: Path) -> str:
         return str(p).replace("\\", "/").replace(":", "\\:")
 
 
+def thumbnail(video: Path, out: Path, at: float = 1.0, width: int = 360) -> Path:
+    """One JPEG frame of a rendered clip (for the clip grid)."""
+    at = max(0.0, min(at, probe_duration(video) / 2)) if video.exists() else at
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(video),
+          "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(out)])
+    return out
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,

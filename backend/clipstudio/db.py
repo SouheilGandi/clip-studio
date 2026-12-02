@@ -66,13 +66,14 @@ MIGRATIONS = [
     ("jobs", "channel", "TEXT"),     # uploader / streamer, to remember their webcam box
     ("clips", "post", "TEXT"),       # JSON: post texts {tiktok, instagram, youtube_title, youtube}
     ("clips", "exported_at", "REAL"),
+    ("clips", "needs_render", "INTEGER DEFAULT 0"),  # edited since the last render (rendered on export)
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
-               "layout", "overlays", "post", "exported_at"}
+               "layout", "overlays", "post", "exported_at", "needs_render"}
 JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path"}
 
@@ -201,6 +202,18 @@ class DB:
         with self._lock:
             r = self.conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
         return self._clip(r) if r else None
+
+    def campaign_clips(self, campaign_id: int | None) -> list[dict]:
+        """Every clip of a campaign's projects (None = projects without a campaign),
+        with its project's title."""
+        where = "j.campaign_id = ?" if campaign_id is not None else \
+            "(j.campaign_id IS NULL OR j.campaign_id NOT IN (SELECT id FROM campaigns))"
+        with self._lock:
+            rows = self.conn.execute(
+                f"SELECT c.*, j.title AS job_title, j.source AS job_source FROM clips c "
+                f"JOIN jobs j ON j.id = c.job_id WHERE {where} ORDER BY c.job_id, c.idx",
+                (campaign_id,) if campaign_id is not None else ()).fetchall()
+        return [self._clip(r) for r in rows]
 
     def campaign_clip_ids(self, campaign_id: int) -> list[int]:
         with self._lock:

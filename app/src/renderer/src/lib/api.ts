@@ -83,6 +83,9 @@ export interface Clip {
   checks?: RuleCheck[]
   post?: PostTexts | null
   exported_at?: number | null
+  needs_render?: number | null
+  job_title?: string | null
+  job_source?: string
 }
 
 export interface RuleCheck { rule: string; ok: boolean; detail: string }
@@ -220,7 +223,7 @@ export class Api {
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
   editClip = (clipId: number, patch: {
     start?: number; end?: number; title?: string; style?: Partial<CaptionStyle>; captions?: CaptionLine[]
-    reset_style?: boolean; reset_captions?: boolean; layout?: ClipLayout; overlays?: Overlay[]
+    reset_style?: boolean; reset_captions?: boolean; layout?: ClipLayout; overlays?: Overlay[]; render?: boolean
   }) =>
     this.req<Clip>(`/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) })
   addClip = (jobId: number, start: number, end: number, title = '') =>
@@ -233,13 +236,23 @@ export class Api {
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })
   writePosts = (jobId: number, clipIds?: number[]) =>
     this.req<{ written: number }>(`/jobs/${jobId}/post-texts`, { method: 'POST', body: JSON.stringify({ clip_ids: clipIds ?? null }) })
-  exportClips = (target: { campaign_id?: number | null; job_id?: number }) =>
-    this.req<{ folder: string; count: number; posts_failed: number }>('/export', { method: 'POST', body: JSON.stringify(target) })
+  exportClips = (target: { campaign_id?: number | null; job_id?: number; clip_ids?: number[] }) =>
+    this.req<{ folder: string; count: number; posts_failed: number; rendered: number }>('/export', { method: 'POST', body: JSON.stringify(target) })
   look = (clipId: number) => this.req<ClipLook>(`/clips/${clipId}/look`)
-  applyStyle = (clipId: number) => this.req<{ rerendering: number }>(`/clips/${clipId}/apply-style`, { method: 'POST' })
+  applyStyle = (clipId: number) => this.req<{ updated: number }>(`/clips/${clipId}/apply-style`, { method: 'POST' })
   styles = () => this.req<{ default: CaptionStyle; presets: StylePreset[] }>('/styles')
   fonts = () => this.req<FontInfo[]>('/fonts')
   fontUrl = (file: string) => `${this.base}/fonts/file/${encodeURIComponent(file)}`
+  /** every clip of a campaign (null = projects without a campaign), best score first */
+  campaignClips = (campaignId: number | null) =>
+    this.req<Clip[]>(`/clips${campaignId != null ? `?campaign_id=${campaignId}` : ''}`)
+  clip = (id: number) => this.req<Clip>(`/clips/${id}`)
+  thumbUrl = (id: number, v?: number | string) => `${this.base}/clips/${id}/thumb${v ? `?v=${v}` : ''}`
+  suggestTitles = (clipId: number) =>
+    this.req<{ titles: string[] }>(`/clips/${clipId}/suggest-titles`, { method: 'POST' })
+  cleanCaptions = (clipId: number, captions: CaptionLine[]) =>
+    this.req<{ captions: CaptionLine[] }>(`/clips/${clipId}/clean-captions`,
+      { method: 'POST', body: JSON.stringify({ captions: captions.map(({ s, e, text }) => ({ s, e, text })) }) })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }

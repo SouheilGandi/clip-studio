@@ -46,7 +46,7 @@ def test_split_layout_overlays_and_remembered_cam(tmp_path, sample_video, monkey
         asset = client.post("/assets", json={"path": str(img)}).json()["file"]
         assert client.get(f"/assets/{asset}").status_code == 200
         assert client.post("/assets", json={"path": str(tmp_path / "nope.png")}).status_code == 400
-        r = client.patch(f"/clips/{clip['id']}", json={
+        r = client.patch(f"/clips/{clip['id']}", json={"render": True,
             "layout": {"mode": "split", "cam": {"x": 0.7, "y": 0, "w": 0.3, "h": 0.4}, "split": 0.35},
             "overlays": [{"file": asset, "x": 0.5, "y": 0.8, "w": 0.2, "opacity": 1, "s": 0, "e": 2},
                          {"file": "missing.png"}]})

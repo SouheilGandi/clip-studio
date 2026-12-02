@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
-import { ArrowLeft, ChevronRight, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
-import { ACTIVE, Api, Campaign, Job } from '@/lib/api'
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, ChevronRight, Clapperboard, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
+import { ACTIVE, Api, Campaign, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -9,10 +9,11 @@ import { Input, Select } from '@/components/ui/field'
 import { CampaignSettings } from '@/views/CampaignSettings'
 import { ExportButton } from '@/components/Publish'
 import { DeleteCampaignDialog } from '@/components/DeleteCampaignDialog'
-import { ReviewView } from '@/views/ReviewView'
+import { ClipEditorView } from '@/views/ClipEditorView'
+import { ClipGrid, GridTab } from '@/components/ClipGrid'
 
 /** null = "No campaign" bucket */
-type Place = { kind: 'home' } | { kind: 'campaign'; id: number | null } | { kind: 'project'; jobId: number }
+type Place = { kind: 'home' } | { kind: 'campaign'; id: number | null } | { kind: 'clip'; campaignId: number | null; clipId: number; list: number[] }
 
 function ScorePill({ score }: { score?: number | null }) {
   if (score == null) return null
@@ -101,7 +102,12 @@ function ProjectRow({ job, campaigns, onOpen, onMove }: {
 export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[]; campaigns: Campaign[]; tick: number }) {
   const [place, setPlace] = useState<Place>({ kind: 'home' })
   const [newName, setNewName] = useState('')
-  const [tab, setTab] = useState<'projects' | 'settings'>('projects')
+  const [tab, setTab] = useState<'clips' | 'videos' | 'settings'>('clips')
+  const [gridTab, setGridTab] = useState<GridTab>('review')
+  const [video, setVideo] = useState<number | null>(null)
+  const [clips, setClips] = useState<Clip[]>([])
+  const [clipsTick, setClipsTick] = useState(0)
+  const openCampaign = place.kind === 'campaign' ? place.id : place.kind === 'clip' ? place.campaignId : undefined
   const [err, setErr] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Campaign | null>(null)
 
@@ -113,6 +119,15 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
     }
     return m
   }, [jobs, campaigns])
+
+  // the open campaign's clips, kept fresh while clips are made or reviewed
+  useEffect(() => {
+    if (openCampaign === undefined) return
+    let stale = false
+    api.campaignClips(openCampaign).then((c) => { if (!stale) setClips(c) }).catch(() => {})
+    return () => { stale = true }
+  }, [api, openCampaign, tick, clipsTick, jobs.length])
+  useEffect(() => { setVideo(null); setGridTab('review') }, [openCampaign])
 
   async function create() {
     setErr(null)
@@ -131,18 +146,12 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       onClose={() => setDeleting(null)} onDeleted={() => { setDeleting(null); setPlace({ kind: 'home' }) }} />
   )
 
-  if (place.kind === 'project') {
-    const job = jobs.find((j) => j.id === place.jobId)
-    const back = { kind: 'campaign' as const, id: job && campaigns.some((c) => c.id === job.campaign_id) ? job.campaign_id : null }
-    const camp = campaigns.find((c) => c.id === back.id)
+  if (place.kind === 'clip') {
+    const camp = campaigns.find((c) => c.id === place.campaignId)
     return (
-      <div className="space-y-4">
-        <button onClick={() => { setTab('projects'); setPlace(back) }} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink cursor-pointer">
-          <ArrowLeft size={15} /> {camp?.name ?? 'No campaign'}
-        </button>
-        {job ? <ReviewView api={api} jobs={jobs} tick={tick} jobId={job.id} />
-          : <p className="text-sm text-muted">This project was removed.</p>}
-      </div>
+      <ClipEditorView api={api} jobs={jobs} list={place.list} clipId={place.clipId} tick={tick} logoVersion={camp?.updated_at}
+        onOpen={(clipId, list) => setPlace({ ...place, clipId, list })}
+        onBack={() => { setTab('clips'); setPlace({ kind: 'campaign', id: place.campaignId }); setClipsTick((t) => t + 1) }} />
     )
   }
 
@@ -166,25 +175,28 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
               <Trash2 size={14} /> Delete
             </Button>
           )}
-          {camp && (
-            <div className="flex rounded-lg border border-line p-0.5 text-sm">
-              {(['projects', 'settings'] as const).map((t) => (
-                <button key={t} onClick={() => setTab(t)}
-                  className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 cursor-pointer', tab === t ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
-                  {t === 'projects' ? <Film size={14} /> : <Settings2 size={14} />}
-                  {t === 'projects' ? `Projects (${projects.length})` : 'Rules & logo'}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="flex rounded-lg border border-line p-0.5 text-sm">
+            {(camp ? ['clips', 'videos', 'settings'] as const : ['clips', 'videos'] as const).map((t) => (
+              <button key={t} onClick={() => setTab(t)}
+                className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 cursor-pointer', tab === t ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
+                {t === 'clips' ? <Clapperboard size={14} /> : t === 'videos' ? <Film size={14} /> : <Settings2 size={14} />}
+                {t === 'clips' ? `Clips (${clips.length})` : t === 'videos' ? `Videos (${projects.length})` : 'Rules & logo'}
+              </button>
+            ))}
+          </div>
         </div>
         {camp && tab === 'settings' ? (
           <CampaignSettings key={camp.id} api={api} campaign={camp} onDelete={() => setDeleting(camp)} />
+        ) : tab === 'clips' ? (
+          <ClipGrid api={api} clips={clips} jobs={projects} campaignId={camp?.id ?? null}
+            tab={gridTab} onTab={setGridTab} video={video} onVideo={setVideo}
+            onOpen={(clipId, list) => setPlace({ kind: 'clip', campaignId: camp?.id ?? null, clipId, list })}
+            onChanged={() => setClipsTick((t) => t + 1)} />
         ) : projects.length ? (
           <div className="space-y-2">
             {projects.map((j) => (
               <ProjectRow key={j.id} job={j} campaigns={campaigns}
-                onOpen={() => setPlace({ kind: 'project', jobId: j.id })}
+                onOpen={() => { setVideo(j.id); setTab('clips') }}
                 onMove={(cid) => api.moveJob(j.id, cid).catch((e) => setErr(String(e)))} />
             ))}
           </div>
@@ -211,11 +223,11 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
         {campaigns.map((c) => (
           <CampaignCard key={c.id} api={api} campaign={c} jobs={byCampaign.get(c.id) ?? []}
-            onOpen={() => { setTab('projects'); setPlace({ kind: 'campaign', id: c.id }) }}
+            onOpen={() => { setTab('clips'); setPlace({ kind: 'campaign', id: c.id }) }}
             onDelete={() => setDeleting(c)} />
         ))}
         {(unassigned.length > 0 || campaigns.length === 0) && (
-          <CampaignCard api={api} campaign={null} jobs={unassigned} onOpen={() => setPlace({ kind: 'campaign', id: null })} />
+          <CampaignCard api={api} campaign={null} jobs={unassigned} onOpen={() => { setTab('clips'); setPlace({ kind: 'campaign', id: null }) }} />
         )}
       </div>
       {dialog}
