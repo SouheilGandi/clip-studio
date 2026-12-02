@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, CheckCircle2, Copy, FolderOpen, Loader2, PackageCheck, Sparkles } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, PackageCheck, Sparkles } from 'lucide-react'
 import { Api, Clip, PostTexts, RuleCheck } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Label, Textarea } from '@/components/ui/field'
 
@@ -81,30 +82,21 @@ export function PostPanel({ api, clip }: { api: Api; clip: Clip }) {
 /** "Export approved clips" for a campaign (campaignId, null = No campaign) or one project (jobId). */
 export function ExportButton({ api, campaignId, jobId, size = 'sm' }: { api: Api; campaignId?: number | null; jobId?: number; size?: 'sm' | 'md' }) {
   const [busy, setBusy] = useState(false)
-  const [res, setRes] = useState<{ folder: string; count: number; posts_failed: number; rendered: number } | null>(null)
-  const [err, setErr] = useState<string | null>(null)
   async function go() {
-    setBusy(true); setErr(null); setRes(null)
+    setBusy(true)
     try {
-      setRes(await api.exportClips(jobId != null ? { job_id: jobId } : { campaign_id: campaignId ?? null }))
+      const r = await api.exportClips(jobId != null ? { job_id: jobId } : { campaign_id: campaignId ?? null })
+      toast(`${r.count} clip${r.count === 1 ? '' : 's'} exported${r.posts_failed ? ' (post texts failed, write them in the Post tab)' : ''}`,
+        { action: { label: 'Open folder', run: () => window.desktop.openPath(r.folder) } })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      toast.error(e)
     } finally {
       setBusy(false)
     }
   }
   return (
-    <div className="flex items-center gap-2">
-      {res && (
-        <span className="flex items-center gap-2 text-xs text-good">
-          {res.count} clip{res.count === 1 ? '' : 's'} exported{res.posts_failed ? ' (post texts failed, write them in the Post tab)' : ''}
-          <button className="flex items-center gap-1 text-ink underline cursor-pointer" onClick={() => window.desktop.openPath(res.folder)}><FolderOpen size={12} /> Open folder</button>
-        </span>
-      )}
-      {err && <span className="text-xs text-bad">{err}</span>}
-      <Button size={size} disabled={busy} onClick={go} title="Copy approved clips and their post texts into the export folder">
-        {busy ? <Loader2 size={14} className="animate-spin" /> : <PackageCheck size={14} />} {busy ? 'Exporting… (building edited clips, writing post texts)' : 'Export approved'}
-      </Button>
-    </div>
+    <Button size={size} disabled={busy} onClick={go} title="Copy approved clips and their post texts into the export folder (edited clips are built first)">
+      {busy ? <Loader2 size={14} className="animate-spin" /> : <PackageCheck size={14} />} {busy ? 'Exporting…' : 'Export approved'}
+    </Button>
   )
 }

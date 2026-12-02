@@ -31,6 +31,7 @@ export interface Job {
   campaign_id: number | null
   clip_counts?: { total: number; ready: number; approved: number; rejected: number }
   best_score?: number | null
+  best_clip_id?: number | null
 }
 
 export type LogoPos = 'tl' | 'tr' | 'bl' | 'br'
