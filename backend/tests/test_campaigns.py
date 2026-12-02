@@ -1,6 +1,7 @@
 import json
 import subprocess
 import time
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -118,7 +119,21 @@ def test_job_in_campaign_uses_rules_scores_and_logo(tmp_path, sample_video, monk
                             capture_output=True, check=True).stdout
         r, g, b = px[0], px[1], px[2]
         assert b > 150 and r < 80 and g < 80, (r, g, b)
-        # move the project out of the campaign
+        # move the project out of the campaign and back
         assert client.patch(f"/jobs/{jid}", json={"campaign_id": None}).json()["campaign_id"] is None
-        client.delete(f"/campaigns/{cid}")
+        client.patch(f"/jobs/{jid}", json={"campaign_id": cid})
+        # keep projects: they move to "No campaign"
+        cid2 = client.post("/campaigns", json={"name": "Other"}).json()["id"]
+        client.patch(f"/jobs/{jid}", json={"campaign_id": cid2})
+        assert client.delete(f"/campaigns/{cid2}?with_projects=false").json()["projects_deleted"] == 0
         assert client.get(f"/jobs/{jid}").json()["campaign_id"] is None
+        # full delete removes the project, its folder and the campaign's logo from disk
+        client.patch(f"/jobs/{jid}", json={"campaign_id": cid})
+        workdir = Path(job["workdir"])
+        logo = Path(client.get(f"/campaigns/{cid}").json()["logo_path"])
+        assert workdir.exists() and logo.exists()
+        r = client.delete(f"/campaigns/{cid}").json()
+        assert r["projects_deleted"] == 1 and r["bytes_freed"] > 0
+        assert not workdir.exists() and not logo.exists() and sample_video.exists()
+        assert client.get(f"/jobs/{jid}").status_code == 404
+        assert client.get("/campaigns").json() == []

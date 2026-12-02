@@ -16,7 +16,7 @@ from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
 from .campaigns import extract_rules, normalize_rules, pdf_text
-from .db import DB
+from .db import ACTIVE, DB
 from .events import EventHub
 from .settings import Settings, app_home
 from .worker import JobQueue
@@ -256,13 +256,35 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         return _campaign_changed(cid)
 
     @app.delete("/campaigns/{cid}")
-    def delete_campaign(cid: int):
+    def delete_campaign(cid: int, with_projects: bool = True):
+        """Delete a campaign and its files (logo, rules). With `with_projects` (default) its
+        projects go too: database rows plus their folders (source video, transcript, clips)
+        inside the work folder. Original files you uploaded from elsewhere are never touched."""
         c = _campaign(cid)
+        jobs = [j for j in db.jobs() if j.get("campaign_id") == cid]
+        if with_projects:
+            busy = [j for j in jobs if j["status"] in ("queued", *ACTIVE)]
+            if busy:
+                raise HTTPException(409, f"{len(busy)} video(s) of this campaign are still processing. "
+                                         "Cancel them on the Upload screen first.")
+        work_root = Path(settings.get()["work_dir"]).resolve()
+        freed = 0
+        if with_projects:
+            for j in jobs:
+                wd = Path(j["workdir"]).resolve() if j.get("workdir") else None
+                # only folders the app created inside the work folder
+                if wd and wd.is_dir() and wd != work_root and work_root in wd.parents:
+                    freed += sum(f.stat().st_size for f in wd.rglob("*") if f.is_file())
+                    shutil.rmtree(wd, ignore_errors=True)
+                shutil.rmtree(work_root / "_downloads" / f"job_{j['id']}", ignore_errors=True)
+                db.delete_job(j["id"])
+                hub.publish({"type": "job_deleted", "job_id": j["id"]})
         db.delete_campaign(cid)
+        shutil.rmtree(home / "campaigns" / str(cid), ignore_errors=True)
         if c.get("logo_path"):
-            shutil.rmtree(Path(c["logo_path"]).parent, ignore_errors=True)
+            Path(c["logo_path"]).unlink(missing_ok=True)
         hub.publish({"type": "campaign", "campaign_id": cid})
-        return {"ok": True}
+        return {"ok": True, "projects_deleted": len(jobs) if with_projects else 0, "bytes_freed": freed}
 
     @app.post("/campaigns/{cid}/read-rules")
     def read_rules(cid: int, body: RulesSource):
