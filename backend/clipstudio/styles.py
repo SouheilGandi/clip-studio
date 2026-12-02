@@ -37,7 +37,18 @@ DEFAULT_STYLE: dict = {
     "title_bg": "#FFFFFF",
     "title_position": 14,       # % from the top
     "title_duration": 3.5,      # seconds
+    # progress bar across the clip
+    "progress": "none",         # none | top | bottom
+    "progress_color": "#FFE500",
+    "progress_height": 12,      # px on the 1080x1920 frame
+    # clean-up cuts (made on export, skipped in the live preview)
+    "cut_silence": False,       # cut pauses longer than SILENCE_GAP
+    "cut_fillers": False,       # cut um / uh / euh...
 }
+
+SILENCE_GAP = 0.6   # a pause longer than this is cut
+CUT_MARGIN = 0.12   # breathing room kept on each side of a cut
+FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "euh", "heu", "ehh"}
 
 PRESETS: dict[str, dict] = {
     "classic": {"label": "Classic"},
@@ -83,15 +94,18 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = bool(v)
             elif isinstance(base, int):
                 lo, hi = {"size": (20, 220), "title_size": (20, 200), "outline": (0, 30), "shadow": (0, 20),
-                          "words": (1, 8), "position": (5, 95), "title_position": (2, 60)}.get(k, (0, 999))
+                          "words": (1, 8), "position": (5, 95), "title_position": (2, 60),
+                          "progress_height": (4, 40)}.get(k, (0, 999))
                 out[k] = max(lo, min(hi, int(round(float(v)))))
             elif isinstance(base, float):
                 out[k] = max(0.0, min(30.0, float(v)))
-            elif k in ("color", "highlight", "outline_color", "title_color", "title_bg"):
+            elif k in ("color", "highlight", "outline_color", "title_color", "title_bg", "progress_color"):
                 if HEX.match(str(v)):
                     out[k] = str(v).upper()
             elif k == "highlight_mode":
                 out[k] = v if v in ("color", "none") else "color"
+            elif k == "progress":
+                out[k] = v if v in ("none", "top", "bottom") else "none"
             elif k == "animation":
                 out[k] = v if v in ("pop", "none") else "none"
             elif k == "preset":
@@ -218,6 +232,81 @@ def effective_chunks(segs, start: float, end: float, words_per_line: int,
     lo, hi = min(c["s"] for c in edited), max(c["e"] for c in edited)
     rest = [a for a in auto if (a["s"] + a["e"]) / 2 < lo or (a["s"] + a["e"]) / 2 > hi]
     return sorted([c for c in mine if c["text"]] + rest, key=lambda c: c["s"])
+
+
+# ----------------------------------------------------------------- clean-up cuts
+def is_filler(word: str) -> bool:
+    return re.sub(r"[^\w]", "", word.lower()) in FILLERS
+
+
+def cut_ranges(words: list[dict], start: float, end: float, silence: bool, fillers: bool) -> list[tuple[float, float]]:
+    """Parts of [start, end] to remove: filler words and/or long pauses (with a little margin
+    kept around speech). The app's live preview computes the same thing."""
+    if not (silence or fillers):
+        return []
+    ws = sorted((w for w in words if w["e"] > start and w["s"] < end), key=lambda w: w["s"])
+    cuts: list[tuple[float, float]] = []
+    if fillers:
+        cuts += [(w["s"], w["e"]) for w in ws if is_filler(w["w"])]
+        ws = [w for w in ws if not is_filler(w["w"])]
+    if silence:
+        prev_end = start
+        for w in ws + [{"s": end, "e": end}]:
+            gap_s, gap_e = prev_end, w["s"]
+            lead = 0 if gap_s == start else CUT_MARGIN   # no margin needed at the clip edges
+            trail = 0 if gap_e == end else CUT_MARGIN
+            if gap_e - gap_s > SILENCE_GAP:
+                cuts.append((gap_s + lead, gap_e - trail))
+            prev_end = max(prev_end, w["e"])
+    cuts = sorted((max(start, a), min(end, b)) for a, b in cuts if b - a >= 0.08)
+    merged: list[tuple[float, float]] = []
+    for a, b in cuts:
+        if merged and a <= merged[-1][1] + 0.05:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    # never cut the whole clip
+    if sum(b - a for a, b in merged) > (end - start) - 1:
+        return []
+    return [(round(a, 3), round(b, 3)) for a, b in merged]
+
+
+def keep_ranges(start: float, end: float, cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out, cur = [], start
+    for a, b in cuts:
+        if a > cur:
+            out.append((cur, a))
+        cur = max(cur, b)
+    if end > cur:
+        out.append((cur, end))
+    return out
+
+
+def remap_time(t: float, start: float, keeps: list[tuple[float, float]]) -> float:
+    """Where source time t lands in the cut clip (as an absolute time from `start`). A time
+    inside a cut snaps to the cut point."""
+    acc = 0.0
+    for a, b in keeps:
+        if t < a:
+            return start + acc
+        if t <= b:
+            return start + acc + (t - a)
+        acc += b - a
+    return start + acc
+
+
+def remap_chunks(chunks: list[dict], start: float, keeps: list[tuple[float, float]], drop_fillers: bool) -> list[dict]:
+    """Caption lines moved onto the cut clip's timeline; cut filler words disappear."""
+    out = []
+    for c in chunks:
+        ws = c.get("words") or _spread(c["text"], c["s"], c["e"])
+        kept = [w for w in ws if not (drop_fillers and is_filler(w["w"]))]
+        if not kept:
+            continue
+        nw = [{"w": w["w"], "s": remap_time(w["s"], start, keeps), "e": remap_time(w["e"], start, keeps)} for w in kept]
+        text = c["text"] if len(kept) == len(ws) else " ".join(w["w"] for w in kept)
+        out.append({"s": nw[0]["s"], "e": max(nw[-1]["e"], nw[0]["s"] + 0.05), "text": text, "words": nw})
+    return out
 
 
 # ----------------------------------------------------------------- .ass output

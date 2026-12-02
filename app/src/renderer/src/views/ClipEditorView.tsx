@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PostPanel, RuleChecks } from '@/components/Publish'
-import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
@@ -286,6 +286,11 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   })
 
   const timelineClips = useMemo(() => jobClips, [jobClips])
+  // clean-up cuts, computed the same way as the export so the preview skips exactly those parts
+  const cuts = useMemo(() => (doc && look?.words
+    ? cutRanges(look.words, doc.start - look.pad, doc.end + look.pad, !!doc.style.cut_silence, !!doc.style.cut_fillers)
+    : []), [doc, look])
+  const cutLen = cuts.reduce((n, [a, b]) => n + b - a, 0)
   const st = clip ? STATUS[clip.status] : null
   const canUndo = history.current.stack.length > 0
 
@@ -362,6 +367,26 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                       </div>
                     )}
                   </div>
+                  <div className="space-y-2 border-t border-line pt-4">
+                    <span className="text-xs font-semibold">Clean up</span>
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!doc.style.cut_silence}
+                        onChange={(e) => changeStyle({ ...doc.style, cut_silence: e.target.checked })} />
+                      Cut pauses longer than 0.6 s
+                    </label>
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!doc.style.cut_fillers}
+                        onChange={(e) => changeStyle({ ...doc.style, cut_fillers: e.target.checked })} />
+                      Cut filler words (um, uh, euh…)
+                    </label>
+                    {(doc.style.cut_silence || doc.style.cut_fillers) && (
+                      <p className="text-xs text-muted">
+                        {cuts.length
+                          ? <>{cuts.length} cut{cuts.length === 1 ? '' : 's'}: {Math.round((doc.end - doc.start + 2 * look.pad) * 10) / 10}s → <span className="font-medium text-ink">{Math.round((doc.end - doc.start + 2 * look.pad - cutLen) * 10) / 10}s</span>. The preview skips them, the export removes them.</>
+                          : 'Nothing to cut in this clip.'}
+                      </p>
+                    )}
+                  </div>
                   <div className="space-y-1.5 border-t border-line pt-4">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-semibold">Why the AI picked it</span>
@@ -423,7 +448,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   start={doc.start} end={doc.end} title={doc.title} look={look} style={doc.style} captions={doc.lines}
                   layout={doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
-                  selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} />
+                  selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts} />
                 {doc.layout.mode === 'face' && <p className="-mt-2 text-[11px] text-muted">Face follow is shown centred here and applied when the clip is exported.</p>}
                 <div className="w-full max-w-lg">
                   <TrimBar start={doc.start} end={doc.end} duration={job.duration ?? 0} segments={segments.length ? segments : undefined}
