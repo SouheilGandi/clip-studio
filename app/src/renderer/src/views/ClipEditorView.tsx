@@ -3,7 +3,7 @@ import {
   AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
   Image as ImageIcon, LayoutPanelTop, Loader2, MessageSquareText, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
 } from 'lucide-react'
-import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Job, Overlay, Segment } from '@/lib/api'
+import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Framing, Job, Overlay, Segment } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -287,6 +287,39 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
 
   const timelineClips = useMemo(() => jobClips, [jobClips])
   // clean-up cuts, computed the same way as the export so the preview skips exactly those parts
+  // framing analysis (faces, speakers, shots, bars) for the live preview; the first time takes a few seconds
+  const [framing, setFraming] = useState<Framing | null>(null)
+  const [framingBusy, setFramingBusy] = useState(false)
+  const [pickFace, setPickFace] = useState(false)
+  const [previewTime, setPreviewTime] = useState(0)
+  const subjectKey = JSON.stringify(doc?.layout.subject ?? null)
+  const range = doc ? `${Math.floor(doc.start)}:${Math.ceil(doc.end)}` : ''
+  const framingFor = useRef<{ f: Framing | null; subject: string }>({ f: null, subject: 'null' })
+  useEffect(() => { setFraming(null); setPickFace(false) }, [clipId])
+  useEffect(() => {
+    if (!doc || !look) return
+    if (framing && framing.path.length) {
+      const a = framing.a, b = framing.a + framing.path.length / framing.fps
+      if (doc.start - look.pad >= a - 0.1 && doc.end + look.pad <= b + 0.1 && framingFor.current.subject === subjectKey) return
+    }
+    let stale = false
+    const timer = setTimeout(() => {
+      setFramingBusy(true)
+      // the analysis covers the saved range, so save a trim first
+      save().catch(() => {}).then(() => api.framing(clipId, doc.layout.subject ?? null))
+        .then((f) => { if (!stale && f) { framingFor.current = { f, subject: subjectKey }; setFraming(f) } })
+        .catch((e) => !stale && toast.error(e))
+        .finally(() => !stale && setFramingBusy(false))
+    }, framing ? 600 : 0)
+    return () => { stale = true; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipId, subjectKey, range, !!look])
+  const applyLayout = () => act('apply-layout', async () => {
+    await save()
+    const r = await api.applyLayout(clipId)
+    toast(`This layout now applies to ${r.updated} clip${r.updated === 1 ? '' : 's'} and to future ones.`)
+  })
+
   const cuts = useMemo(() => (doc && look?.words
     ? cutRanges(look.words, doc.start - look.pad, doc.end + look.pad, !!doc.style.cut_silence, !!doc.style.cut_fillers)
     : []), [doc, look])
@@ -428,8 +461,10 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     onReset={() => act('reset-captions', async () => { await save(); await api.editClip(clipId, { reset_captions: true }); await reloadLook() })} />
                 </>}
                 {tab === 'layout' && job && (
-                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={doc.start + 1} layout={doc.layout}
-                    channel={look.channel} onChange={(l) => change({ layout: l })} />
+                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={previewTime || doc.start + 1} layout={doc.layout}
+                    channel={look.channel} onChange={(l) => change({ layout: l }, 'layout')}
+                    framing={framing} framingBusy={framingBusy} pickFace={pickFace} onPickFace={setPickFace}
+                    onApplyAll={applyLayout} applying={busy === 'apply-layout'} />
                 )}
                 {tab === 'images' && (
                   <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}
@@ -448,8 +483,13 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   start={doc.start} end={doc.end} title={doc.title} look={look} style={doc.style} captions={doc.lines}
                   layout={doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
-                  selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts} />
-                {doc.layout.mode === 'face' && <p className="-mt-2 text-[11px] text-muted">Face follow is shown centred here and applied when the clip is exported.</p>}
+                  selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
+                  framing={framing} pickFace={pickFace && tab === 'layout'} onTime={setPreviewTime}
+                  onLayout={tab === 'images' ? undefined : (l) => {
+                    change({ layout: l }, 'reframe')
+                    if (pickFace && l.subject) { setPickFace(false); toast('Following that person.') }
+                  }} />
+                {framingBusy && <p className="-mt-2 flex items-center gap-1.5 text-[11px] text-muted"><Loader2 size={11} className="animate-spin" /> Finding faces, speakers and shots…</p>}
                 <div className="w-full max-w-lg">
                   <TrimBar start={doc.start} end={doc.end} duration={job.duration ?? 0} segments={segments.length ? segments : undefined}
                     onChange={(s, e) => change({ start: s, end: e }, 'trim')} />
