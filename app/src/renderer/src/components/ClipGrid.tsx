@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckSquare, Loader2, PackageCheck, RotateCcw, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, CheckSquare, Loader2, PackageCheck, RotateCcw, Send, Square, X } from 'lucide-react'
 import { ACTIVE, Api, byScore, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
+import { PostDialog } from '@/components/Posting'
 
 export type GridTab = 'review' | 'approved' | 'rejected' | 'all'
 
@@ -113,6 +114,7 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
 }) {
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState<string | null>(null)
+  const [posting, setPosting] = useState<number[] | null>(null)
 
   const inVideo = useMemo(() => clips.filter((c) => video == null || c.job_id === video), [clips, video])
   const shown = useMemo(() => inVideo.filter(TABS.find((t) => t.id === tab)!.match).sort(byScore), [inVideo, tab])
@@ -191,6 +193,9 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
         </div>
       )}
 
+      {posting && posting.length > 0 && (
+        <PostDialog api={api} clipIds={posting} campaignId={campaignId} onClose={() => { setPosting(null); setPicked(new Set()) }} />
+      )}
       {pickedIds.length > 0 && (
         <div className="sticky bottom-4 z-20 mx-auto flex w-fit items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 shadow-2xl">
           <span className="px-1 text-sm">{pickedIds.length} selected</span>
@@ -205,6 +210,8 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
             title="Copy these clips and their post texts into the export folder (edited clips are built first)">
             {busy === 'export' ? <Loader2 size={13} className="animate-spin" /> : <PackageCheck size={13} />} {busy === 'export' ? 'Exporting…' : 'Export'}
           </Button>
+          <Button size="sm" disabled={!!busy} onClick={() => setPosting(pickedIds.filter((id) => shown.find((c) => c.id === id)?.path))}
+            title="Queue these clips on your social accounts"><Send size={13} /> Post</Button>
           <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())}>Cancel</Button>
         </div>
       )}

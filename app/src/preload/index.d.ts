@@ -2,6 +2,7 @@ export interface AppConfig {
   pythonPath: string
   backendDir: string
   port: number
+  autostartSet?: boolean
 }
 
 declare global {
@@ -15,6 +16,11 @@ declare global {
       openLog: () => Promise<string>
       pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image') => Promise<string[]>
       pathForFile: (file: File) => string
+      openPoster: (postId: number) => Promise<{ ok: boolean; error?: string }>
+      openLogin: (account: { id: number; platform: string; name: string; login_url: string; upload_url: string }) => Promise<void>
+      getAutostart: () => Promise<boolean>
+      setAutostart: (on: boolean) => Promise<boolean>
+      onNav: (cb: (view: string) => void) => void
     }
   }
 }

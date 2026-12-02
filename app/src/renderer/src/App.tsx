@@ -1,26 +1,37 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Clapperboard, Loader2, RefreshCw, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
-import { ProviderStatus, Settings, useBackend } from '@/lib/api'
+import { AlertTriangle, Clapperboard, Loader2, RefreshCw, Send, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
+import { Post, ProviderStatus, Settings, useBackend } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/lib/toast'
 import { UploadView } from '@/views/UploadView'
 import { SettingsView } from '@/views/SettingsView'
 import { MediaView } from '@/views/MediaView'
+import { PostsView } from '@/views/PostsView'
 
-type View = 'upload' | 'media' | 'settings'
+type View = 'upload' | 'media' | 'posts' | 'settings'
 
 const NAV: { id: View; label: string; icon: typeof UploadCloud; soon?: boolean }[] = [
   { id: 'upload', label: 'Upload', icon: UploadCloud },
   { id: 'media', label: 'Media', icon: Clapperboard },
+  { id: 'posts', label: 'Posts', icon: Send },
   { id: 'settings', label: 'Settings', icon: SettingsIcon }
 ]
 
 export default function App() {
-  const { api, error, jobs, campaigns, connect, clipsTick } = useBackend()
+  const { api, error, jobs, campaigns, connect, clipsTick, postsTick } = useBackend()
   const [view, setView] = useState<View>('upload')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [providers, setProviders] = useState<ProviderStatus[]>([])
+  const [scheduled, setScheduled] = useState<Post[]>([])
+  const [, setClock] = useState(0)
+
+  useEffect(() => { window.desktop.onNav((v) => setView(v as View)) }, [])
+  useEffect(() => {
+    if (api) api.posts({ status: 'scheduled' }).then(setScheduled).catch(() => {})
+  }, [api, postsTick])
+  useEffect(() => { const t = setInterval(() => setClock((x) => x + 1), 30_000); return () => clearInterval(t) }, [])
+  const postsDue = scheduled.filter((p) => p.due_at <= Date.now() / 1000).length
 
   useEffect(() => {
     if (!api) return
@@ -44,6 +55,9 @@ export default function App() {
               {n.label}
               {n.id === 'media' && toReview > 0 && (
                 <span className="absolute right-1 top-1 min-w-4 rounded-full bg-accent px-1 text-center text-[9px] font-bold leading-4 text-accent-ink">{toReview > 99 ? '99+' : toReview}</span>
+              )}
+              {n.id === 'posts' && postsDue > 0 && (
+                <span className="absolute right-1 top-1 min-w-4 rounded-full bg-warn px-1 text-center text-[9px] font-bold leading-4 text-black" title="Posts due now">{postsDue}</span>
               )}
             </button>
           ))}
@@ -83,8 +97,10 @@ export default function App() {
               defaults={{ picks: settings?.num_picks ?? 5, mode: settings?.render.mode ?? 'face' }} />
           ) : view === 'media' ? (
             <MediaView api={api} jobs={jobs} campaigns={campaigns} tick={clipsTick} />
+          ) : view === 'posts' ? (
+            <PostsView api={api} campaigns={campaigns} tick={postsTick} />
           ) : view === 'settings' ? (
-            <SettingsView api={api} onSaved={(s) => { setSettings(s); api.status().then((x) => setProviders(x.providers)) }}
+            <SettingsView api={api} postsTick={postsTick} onSaved={(s) => { setSettings(s); api.status().then((x) => setProviders(x.providers)) }}
               onRestart={() => connect(true)} />
           ) : null}
         </div>
