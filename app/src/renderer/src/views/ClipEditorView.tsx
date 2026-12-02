@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PostPanel, RuleChecks } from '@/components/Publish'
-import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel, ImagesPanel, LayoutPanel, LivePreview, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
@@ -152,6 +152,15 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     })
     bump((n) => n + 1)
   }, [])
+
+  // words per line regroups the caption lines at once, so the preview shows it straight away.
+  // Automatic captions stay automatic (the export regroups them the same way); edited ones are saved regrouped.
+  const changeStyle = (st: CaptionStyle) => {
+    if (!doc || st.words === doc.style.words) { change({ style: st }); return }
+    const lines = rechunk(doc.lines, st.words)
+    if (look && !look.edited && saved.current) saved.current = { ...saved.current, lines }
+    change({ style: st, lines }, 'style')
+  }
 
   const undo = useCallback(() => {
     const prev = history.current.stack.pop()
@@ -362,7 +371,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   <p className="border-t border-line pt-4 text-[11px] text-muted">Trim with the bar under the preview. Shortcuts: A approve · R reject · ← → previous / next · Ctrl+Z undo</p>
                 </>}
                 {tab === 'style' && <>
-                  <StylePanel style={doc.style} onChange={(s) => change({ style: s })} presets={presets} fonts={fonts} />
+                  <StylePanel style={doc.style} onChange={changeStyle} presets={presets} fonts={fonts} />
                   <div className="flex flex-wrap gap-2 border-t border-line pt-4">
                     <Button size="sm" disabled={!!busy} onClick={applyEverywhere} title="Use this look for every clip, including future ones">
                       {busy === 'apply' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Apply to all clips in this {look.campaign_id ? 'campaign' : 'project'}
