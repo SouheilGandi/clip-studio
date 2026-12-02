@@ -464,7 +464,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={previewTime || doc.start + 1} layout={doc.layout}
                     channel={look.channel} onChange={(l) => change({ layout: l }, 'layout')}
                     framing={framing} framingBusy={framingBusy} pickFace={pickFace} onPickFace={setPickFace}
-                    onApplyAll={applyLayout} applying={busy === 'apply-layout'} />
+                    onApplyAll={applyLayout} applying={busy === 'apply-layout'} sourceHeight={look.source_height}
+                    range={[doc.start - look.pad, doc.end + look.pad]} />
                 )}
                 {tab === 'images' && (
                   <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}

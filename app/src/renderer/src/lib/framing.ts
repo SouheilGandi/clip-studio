@@ -3,7 +3,7 @@
  * so what the preview shows is what the export renders. All boxes are fractions (0-1) of the
  * source frame unless said otherwise.
  */
-import type { CamBox, ClipLayout, Frame, Framing } from './api'
+import type { CamBox, ClipLayout, Frame, Framing, Shot, ShotMode } from './api'
 
 export const OUT_W = 1080
 export const OUT_H = 1920
@@ -40,10 +40,9 @@ export function staticWindow(src: Src, frame: Frame | null | undefined): Win {
   return [Math.max(0, x), Math.max(0, y), cw, ch]
 }
 
-/** Face-follow window at source time t, from the camera path (steps at snaps, like the render). */
-export function pathWindow(src: Src, f: Framing, t: number): Win {
-  const [cw, ch] = cropSize(src)
-  const p = f.path
+/** Follow window at source time t, from a camera path (steps at snaps, like the render). */
+export function pathWindow(src: Src, f: Framing, t: number, zoom = 1, p = f.path): Win {
+  const [cw, ch] = cropSize(src, zoom)
   let cx = 0.5, cy = 0.5
   if (p.length) {
     const i = clamp(Math.floor((t - f.a) * f.fps), 0, p.length - 1)
@@ -59,10 +58,32 @@ export function pathWindow(src: Src, f: Framing, t: number): Win {
   return [Math.max(0, x), Math.max(0, y), cw, ch]
 }
 
-/** The 9:16 window for face / center modes. */
-export function fillWindow(src: Src, layout: ClipLayout, framing: Framing | null, t: number): Win {
-  if (layout.mode === 'face' && !layout.frame && framing) return pathWindow(src, framing, t)
-  return staticWindow(src, layout.frame)
+/** The shot playing at source time t (none without an analysis). */
+export function shotAt(f: Framing | null, t: number): Shot | null {
+  if (!f || !f.shots.length) return null
+  return f.shots.find((s) => t >= s.a && t < s.b) ?? (t < f.shots[0].a ? f.shots[0] : f.shots[f.shots.length - 1])
+}
+
+/** What is on screen at time t: the shot, its layout (Auto resolved, the user's per-shot
+ *  choice first, fallbacks like the render's plan_shots) and its framing. */
+export interface Spec { shot: Shot | null; mode: ShotMode; frame: Frame | null; perShot: boolean }
+export function specAt(layout: ClipLayout, f: Framing | null, t: number): Spec {
+  const shot = shotAt(f, t)
+  const ov = shot ? layout.shots?.[shot.id] : undefined
+  let mode: ShotMode = ov?.mode ?? (layout.mode === 'auto' ? (shot?.auto ?? 'face') : layout.mode)
+  if ((mode === 'split' || mode === 'pip') && !layout.cam) mode = 'face'
+  if (mode === 'duo' && !shot?.duo) mode = 'face'
+  const perShot = !!shot && (layout.mode === 'auto' || mode === 'face' || mode === 'action')
+  const frame = ov?.frame ?? (layout.mode !== 'auto' && mode !== 'duo' ? layout.frame ?? null : null)
+  return { shot, mode, frame, perShot }
+}
+
+/** The 9:16 window for the fill layouts (face follow, fixed, action, pip background). */
+export function fillWindow(src: Src, spec: Spec, framing: Framing | null, t: number): Win {
+  const f = spec.frame
+  const follows = (spec.mode === 'face' || spec.mode === 'action') && f?.x == null && f?.y == null
+  if (follows && framing) return pathWindow(src, framing, t, f?.zoom ?? 1, spec.mode === 'action' ? framing.action_path : framing.path)
+  return staticWindow(src, f)
 }
 
 /** Split screen gameplay window (bottom panel's shape), moved / zoomed by the frame. */

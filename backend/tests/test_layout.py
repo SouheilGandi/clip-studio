@@ -147,6 +147,8 @@ def test_framing_endpoint_and_campaign_layout(tmp_path, sample_video, monkeypatc
         assert len(list((Path(workdir) / "framing").glob("framing_*.json"))) == 2  # analysed while processing
         f = client.post(f"/clips/{clips[0]['id']}/framing", json={"subject": None}).json()
         assert f["W"] == 1280 and f["H"] == 720 and len(f["path"]) > 40 and f["bars"]["w"] == 1.0
+        assert f["shots"][0]["id"] == "0" and f["shots"][0]["auto"] in ("face", "action", "blur")
+        assert len(f["action_path"]) == len(f["path"])
         assert client.post(f"/clips/{clips[0]['id']}/framing", json={"subject": {"t": 2, "x": 0.5, "y": 0.5}}).status_code == 200
         # manual framing is kept on the clip
         r = client.patch(f"/clips/{clips[0]['id']}", json={"layout": {
@@ -157,6 +159,7 @@ def test_framing_endpoint_and_campaign_layout(tmp_path, sample_video, monkeypatc
         # ... and becomes the campaign default for every clip
         assert client.post(f"/clips/{clips[0]['id']}/apply-layout").json()["updated"] == 2
         rules = client.get(f"/campaigns/{camp}").json()["rules"]
-        assert rules["layout"] == {"mode": "blur", "bg": "black", "bg_color": "#101014", "seam": True, "split": 0.4}
+        assert rules["layout"] == {"mode": "blur", "bg": "black", "bg_color": "#101014", "seam": True, "split": 0.4,
+                                   "pip": {"shape": "rounded", "pos": "tr", "size": 0.38}, "upscale": False}
         other = client.get(f"/clips/{clips[1]['id']}/look").json()["layout"]
         assert other["mode"] == "blur" and other["bg"] == "black" and other["frame"] is None

@@ -151,9 +151,14 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
             <div>
               <Label>Crop</Label>
               <Select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="auto">Auto (best layout per shot)</option>
                 <option value="face">Face follow</option>
-                <option value="blur">Blur background</option>
                 <option value="center">Center crop</option>
+                <option value="blur">Fit (blur background)</option>
+                <option value="split">Split screen (webcam on top)</option>
+                <option value="pip">Picture in picture</option>
+                <option value="duo">Two speakers</option>
+                <option value="action">Gameplay focus</option>
               </Select>
             </div>
             <div>
@@ -178,7 +183,7 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
   )
 }
 
-const modeLabel = (m: string) => ({ face: 'Face follow', blur: 'Blur background', center: 'Center crop' }[m] ?? m)
+const modeLabel = (m: string) => ({ auto: 'Auto layout', face: 'Face follow', blur: 'Fit', center: 'Center crop', split: 'Split screen', pip: 'Picture in picture', duo: 'Two speakers', action: 'Gameplay focus' }[m] ?? m)
 
 /** A readable name for a video: its title, else the file name or the site + path of the link. */
 function niceName(job: Job) {
