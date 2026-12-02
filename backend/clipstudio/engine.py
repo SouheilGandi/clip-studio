@@ -8,11 +8,13 @@ from __future__ import annotations
 import glob
 import json
 import os
+import queue
 import re
 import shutil
 import site
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -56,18 +58,61 @@ def fmt_ts(sec: float) -> str:
     return f"{int(m):02d}:{s:04.1f}"
 
 
+_live: set = set()  # tools running right now (yt-dlp, ffmpeg...), stopped when the app quits
+_live_lock = threading.Lock()
+
+
+def _track(p: subprocess.Popen) -> subprocess.Popen:
+    with _live_lock:
+        _live.add(p)
+    return p
+
+
+def _untrack(p: subprocess.Popen) -> None:
+    with _live_lock:
+        _live.discard(p)
+
+
+def kill_all() -> None:
+    """Stop every tool still running (called before the backend exits, so downloads don't
+    keep going in the background after the app is closed)."""
+    with _live_lock:
+        procs = list(_live)
+    for p in procs:
+        try:
+            kill_tree(p)
+        except OSError:
+            pass
+
+
+def kill_tree(p: subprocess.Popen) -> None:
+    """Stop a process and everything it started (yt-dlp runs ffmpeg for long downloads)."""
+    if p.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    else:
+        p.kill()
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+
+
 def _run(cmd, cancel: Callable[[], bool] = lambda: False, **kw) -> None:
     """Run a command, killing it if the job gets cancelled."""
-    p = subprocess.Popen([str(c) for c in cmd], **kw)
-    while True:
-        try:
-            rc = p.wait(timeout=0.5)
-            break
-        except subprocess.TimeoutExpired:
-            if cancel():
-                p.kill()
-                p.wait()
-                raise Cancelled()
+    p = _track(subprocess.Popen([str(c) for c in cmd], **kw))
+    try:
+        while True:
+            try:
+                rc = p.wait(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel():
+                    kill_tree(p)
+                    raise Cancelled()
+    finally:
+        _untrack(p)
     if rc != 0:
         raise RuntimeError(f"{Path(str(cmd[0])).name} failed (exit {rc})")
 
@@ -86,14 +131,37 @@ def download(url: str, dest_dir: Path, progress: Progress = _noop,
            "-o", str(dest_dir / "%(title).60s.%(ext)s"),
            "--print", "after_move:CHANNEL=%(channel,uploader,uploader_id)s",
            "--print", "after_move:filepath", url]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         encoding="utf-8", errors="replace")
+    p = _track(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace"))
+    try:
+        return _follow_download(p, progress, cancel, info)
+    finally:
+        _untrack(p)
+
+
+def _follow_download(p: subprocess.Popen, progress: Progress, cancel: Callable[[], bool],
+                     info: Optional[dict]) -> Path:
     path, tail = None, []
     assert p.stdout is not None
-    for line in p.stdout:
+    # read the output in a thread, so Cancel works at once even while yt-dlp prints nothing
+    # (looking up formats, merging, a stalled connection)
+    lines: "queue.Queue[str | None]" = queue.Queue()
+
+    def pump() -> None:
+        for ln in p.stdout:  # type: ignore[union-attr]
+            lines.put(ln)
+        lines.put(None)
+    threading.Thread(target=pump, daemon=True).start()
+    while True:
         if cancel():
-            p.kill()
+            kill_tree(p)
             raise Cancelled()
+        try:
+            line = lines.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        if line is None:
+            break
         line = line.strip()
         tail = (tail + [line])[-15:]
         m = re.search(r"\[download\]\s+([\d.]+)%", line)

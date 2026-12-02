@@ -29,7 +29,11 @@ QUIT_CODE = 75  # the desktop app closes itself when the backend exits with this
 
 
 def _exit_soon() -> None:
-    threading.Timer(0.5, lambda: os._exit(QUIT_CODE)).start()
+    def stop() -> None:
+        from . import engine
+        engine.kill_all()  # downloads / renders would otherwise keep running after the app closes
+        os._exit(QUIT_CODE)
+    threading.Timer(0.5, stop).start()
 
 
 class ClipEdit(BaseModel):
