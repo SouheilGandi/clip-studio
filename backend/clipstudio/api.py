@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,6 +23,12 @@ from .db import ACTIVE, DB
 from .events import EventHub
 from .settings import Settings, app_home
 from .worker import JobQueue
+
+QUIT_CODE = 75  # the desktop app closes itself when the backend exits with this code
+
+
+def _exit_soon() -> None:
+    threading.Timer(0.5, lambda: os._exit(QUIT_CODE)).start()
 
 
 class ClipEdit(BaseModel):
@@ -131,6 +139,12 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.get("/health")
     def health():
         return {"ok": True, "version": __version__, "ffmpeg": shutil.which("ffmpeg") is not None}
+
+    @app.post("/app/quit")
+    def quit_app():
+        """Close the whole app (backend, then the window), e.g. to restart it after an update."""
+        _exit_soon()
+        return {"ok": True}
 
     @app.get("/status")
     def status():

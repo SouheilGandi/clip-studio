@@ -53,6 +53,7 @@ export function saveConfig(cfg: Partial<AppConfig>): AppConfig {
   return next
 }
 
+const QUIT_CODE = 75
 let child: ChildProcess | null = null
 
 async function healthy(port: number): Promise<boolean> {
@@ -81,7 +82,10 @@ export async function startBackend(): Promise<{ url: string; error?: string }> {
   child.on('error', (e) => (spawnError = e.message))
   child.stdout?.on('data', (d) => appendFileSync(logFile(), d))
   child.stderr?.on('data', (d) => appendFileSync(logFile(), d))
-  child.on('exit', () => (child = null))
+  child.on('exit', (code) => {
+    child = null
+    if (code === QUIT_CODE) app.quit() // asked to close via POST /app/quit (used to restart after updates)
+  })
   for (let i = 0; i < 60; i++) {
     if (await healthy(cfg.port)) return { url }
     if (spawnError || !child) break
