@@ -39,9 +39,13 @@ class ClipEdit(BaseModel):
     captions: list[dict] | None = None  # edited caption lines [{s, e, text}]
     reset_style: bool = False        # back to the campaign / app style
     reset_captions: bool = False     # back to automatic captions
-    layout: dict | None = None       # {mode: face|blur|center|split, cam: {x,y,w,h}, split}
+    layout: dict | None = None       # engine.clean_layout: {mode, cam, split, frame, subject, bg, bg_color, seam}
     overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
     render: bool = False             # rebuild the video now (default: on export)
+
+
+class FramingRequest(BaseModel):
+    subject: dict | None = None      # {t, x, y}: the person to follow, None = whoever talks
 
 
 class CleanCaptions(BaseModel):
@@ -337,6 +341,15 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.post("/clips/{cid}/apply-style")
     def apply_style(cid: int):
         return {"updated": _guard(queue.apply_style_everywhere, cid)}
+
+    @app.post("/clips/{cid}/apply-layout")
+    def apply_layout(cid: int):
+        return {"updated": _guard(queue.apply_layout_everywhere, cid)}
+
+    @app.post("/clips/{cid}/framing")
+    def clip_framing(cid: int, body: FramingRequest):
+        """Real framing for the live preview (analyses the clip the first time, ~10-40 s)."""
+        return _guard(queue.clip_framing, cid, body.subject)
 
     # styles + fonts (for the editor and its live preview)
     @app.get("/styles")

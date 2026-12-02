@@ -17,15 +17,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import styles
+from . import reframe, styles
 
 OUT_W, OUT_H = 1080, 1920
 
 Progress = Callable[[float, str], None]  # (fraction 0..1, message)
 
 
-class Cancelled(Exception):
-    """Raised when the user cancels a job mid-step."""
+Cancelled = reframe.Cancelled  # raised when the user cancels a job mid-step
 
 
 def _noop(_f: float, _m: str) -> None:
@@ -75,12 +74,14 @@ def _run(cmd, cancel: Callable[[], bool] = lambda: False, **kw) -> None:
 
 # ----------------------------------------------------------------- DOWNLOAD
 def download(url: str, dest_dir: Path, progress: Progress = _noop,
-             cancel: Callable[[], bool] = lambda: False, info: Optional[dict] = None) -> Path:
+             cancel: Callable[[], bool] = lambda: False, info: Optional[dict] = None,
+             max_height: int = 2160) -> Path:
     """Download with yt-dlp. `info`, if given, receives {"channel": ...} (used to remember
-    each streamer's webcam position)."""
+    each streamer's webcam position). Takes the sharpest version up to `max_height`, since
+    a 9:16 crop of a 1080p video has to be stretched almost 2x."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "yt_dlp",
-           "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
+           "-f", "bv*+ba/b", "-S", f"res:{int(max_height)},fps,vcodec:h264,acodec:m4a",
            "--merge-output-format", "mp4", "--newline", "--no-playlist",
            "-o", str(dest_dir / "%(title).60s.%(ext)s"),
            "--print", "after_move:CHANNEL=%(channel,uploader,uploader_id)s",
@@ -168,80 +169,6 @@ def transcript_lines(segs) -> str:
 # Styles, caption lines and the .ass writer live in styles.py.
 
 
-# ----------------------------------------------------------------- FACE-FOLLOW CROP
-def face_track_frames(clip_path, out_w, out_h):
-    """Yield 9:16 cropped frames that follow the biggest face, smoothed."""
-    import cv2
-    cap = cv2.VideoCapture(str(clip_path))
-    W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    crop_w = min(W, int(H * 9 / 16)) // 2 * 2
-    casc = None
-    if hasattr(cv2, "CascadeClassifier"):
-        casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    scale = 360 / H
-    cx = W / 2
-    target = W / 2
-    i = 0
-    found = False
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if casc is not None and i % 5 == 0:
-            small = cv2.resize(frame, (int(W * scale), 360))
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            faces = casc.detectMultiScale(gray, 1.1, 5, minSize=(24, 24))
-            if len(faces):
-                x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-                fx = (x + w / 2) / scale
-                if not found:
-                    cx = target = fx
-                    found = True
-                elif abs(fx - target) > crop_w * 0.12:
-                    target = fx
-        cx += (target - cx) * 0.08
-        left = int(min(max(cx - crop_w / 2, 0), W - crop_w))
-        crop = frame[:, left:left + crop_w]
-        yield cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-        i += 1
-    cap.release()
-
-
-def detect_cam(src: Path, start: float, end: float, samples: int = 10) -> Optional[dict]:
-    """Guess the streamer's webcam box: the median face over a few frames, grown to a
-    webcam-sized rectangle. Returns {x, y, w, h} as 0-1 fractions of the frame, or None."""
-    import cv2
-    if not hasattr(cv2, "CascadeClassifier"):
-        return None
-    casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    cap = cv2.VideoCapture(str(src))
-    W = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1
-    H = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1
-    boxes = []
-    for i in range(samples):
-        cap.set(cv2.CAP_PROP_POS_MSEC, (start + (end - start) * (i + 0.5) / samples) * 1000)
-        ok, frame = cap.read()
-        if not ok:
-            continue
-        scale = 540 / H
-        gray = cv2.cvtColor(cv2.resize(frame, (int(W * scale), 540)), cv2.COLOR_BGR2GRAY)
-        faces = casc.detectMultiScale(gray, 1.1, 5, minSize=(20, 20))
-        if len(faces):
-            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-            boxes.append((x / scale, y / scale, w / scale, h / scale))
-    cap.release()
-    if len(boxes) < max(2, samples // 4):
-        return None
-    boxes.sort(key=lambda b: b[0])
-    x, y, w, h = boxes[len(boxes) // 2]
-    cx, cy = x + w / 2, y + h / 2
-    bw, bh = min(W, w * 3.4), min(H, h * 2.8)
-    bx = min(max(0, cx - bw / 2), W - bw)
-    by = min(max(0, cy - bh * 0.45), H - bh)
-    return {"x": round(bx / W, 4), "y": round(by / H, 4), "w": round(bw / W, 4), "h": round(bh / H, 4)}
-
-
 def probe_fps(path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                         "stream=r_frame_rate", "-of", "csv=p=0", str(path)],
@@ -262,12 +189,13 @@ def probe_duration(path) -> float:
 # ----------------------------------------------------------------- RENDER
 @dataclass
 class RenderOptions:
-    mode: str = "face"            # face | blur | center | split (streamer cam on top)
+    mode: str = "face"            # face (follow the speaker) | center | blur (fit) | split (streamer cam on top)
     font: str = "Arial Black" if os.name == "nt" else "DejaVu Sans"
     font_size: int = 86
     words: int = 3                # max words per caption line
     pad: float = 0.15             # seconds added before/after each pick
     preset: str = "medium"        # x264 speed
+    encoder: str = "auto"         # auto (NVIDIA NVENC when there is one) | nvenc | x264
     title: bool = True            # hook text box at the top
     captions: bool = True
     highlight: bool = True        # highlight the spoken word
@@ -278,12 +206,60 @@ class RenderOptions:
     cam: Optional[dict] = None    # split mode: webcam box in the source, {x, y, w, h} as 0-1 fractions
     split: float = 0.4            # split mode: share of the height given to the webcam
     overlays: list = field(default_factory=list)  # images: {path, x, y (centre 0-1), w (0-1), opacity, s, e}
+    # manual framing from the preview, None = automatic. face/center: centre of the 9:16 window
+    # in the source (0-1) + zoom; blur: x = part of the video shown, y = its height on screen,
+    # zoom = its width (1 = full width); split: the gameplay panel's window
+    frame: Optional[dict] = None
+    subject: Optional[dict] = None  # face mode: {t, x, y} the person the user clicked to follow
+    bg: str = "blur"              # blur mode background: blur | color | black
+    bg_color: str = "#101014"
+    seam: bool = True             # split mode: captions sit on the line between the panels
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "RenderOptions":
         d = d or {}
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
         return cls(**known)
+
+
+LAYOUT_MODES = ("face", "center", "blur", "split")
+BG_MODES = ("blur", "color", "black")
+
+
+def _unit(v, lo: float = 0.0, hi: float = 1.0) -> float:
+    return round(max(lo, min(hi, float(v))), 4)
+
+
+def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
+    """A layout dict from the app, checked: {mode, bg, bg_color, seam, split, cam, frame, subject}.
+    `per_clip=False` keeps only what makes sense as a campaign default (no boxes or frames)."""
+    if not isinstance(d, dict) or d.get("mode") not in LAYOUT_MODES:
+        return None
+    out: dict = {"mode": d["mode"]}
+    if d.get("bg") in BG_MODES:
+        out["bg"] = d["bg"]
+    if isinstance(d.get("bg_color"), str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", d["bg_color"]):
+        out["bg_color"] = d["bg_color"].upper()
+    if d.get("seam") is not None:
+        out["seam"] = bool(d["seam"])
+    if d.get("split") is not None:
+        out["split"] = _unit(d["split"], 0.2, 0.7)
+    if not per_clip:
+        return out
+    try:
+        if isinstance(d.get("cam"), dict):
+            out["cam"] = {k: _unit(d["cam"].get(k, 0)) for k in ("x", "y", "w", "h")}
+        f = d.get("frame")
+        if isinstance(f, dict):
+            out["frame"] = {"x": None if f.get("x") is None else _unit(f["x"]),
+                            "y": None if f.get("y") is None else _unit(f["y"]),
+                            "zoom": _unit(f.get("zoom") or 1, 0.5, 4)}
+        sub = d.get("subject")
+        if isinstance(sub, dict) and sub.get("t") is not None:
+            out["subject"] = {"t": round(float(sub["t"]), 2), "x": _unit(sub.get("x", 0.5)), "y": _unit(sub.get("y", 0.5))}
+    except (TypeError, ValueError):
+        pass
+    return out
 
 
 LOGO_MARGIN = 48
@@ -326,25 +302,147 @@ def image_chain(base: str, specs: list[dict], first_input: int) -> tuple[str, st
     return ";".join(parts), cur
 
 
-def base_filter(opts: RenderOptions) -> str:
-    """filter_complex text that turns input 0 (the cut) into the 1080x1920 frame [base]."""
+FIT_ZOOM = 1.3  # blur mode: the video is a bit wider than the screen by default, so it fills more
+
+
+def _even(v: float) -> int:
+    return max(2, int(round(v)) // 2 * 2)
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+
+def _sharpen(src_h: float) -> str:
+    """Light sharpening when the picture is stretched up (a crop of a smaller video)."""
+    return ",unsharp=5:5:0.5:5:5:0" if OUT_H / max(1.0, src_h) > 1.15 else ""
+
+
+def fill_window(an: dict, frame: Optional[dict]) -> tuple[int, int, int, int]:
+    """Static 9:16 window (pixels) for center mode or a manual frame."""
+    W, H, bars = an["W"], an["H"], an["bars"]
+    f = frame or {}
+    zoom = _clamp(float(f.get("zoom") or 1.0), 1.0, 4.0)
+    cw, ch = reframe.crop_size(an, zoom)
+    cx = float(f["x"]) if f.get("x") is not None else bars["x"] + bars["w"] / 2
+    cy = float(f["y"]) if f.get("y") is not None else bars["y"] + bars["h"] / 2
+    x = _clamp(cx - cw / 2, bars["x"], bars["x"] + bars["w"] - cw)
+    y = _clamp(cy - ch / 2, bars["y"], bars["y"] + bars["h"] - ch)
+    pw, ph = _even(cw * W), _even(ch * H)
+    return int(_clamp(x * W, 0, W - pw)), int(_clamp(y * H, 0, H - ph)), pw, ph
+
+
+def layout_filter(opts: RenderOptions, an: dict, cmd_file: Optional[str] = None) -> str:
+    """filter_complex text that turns input 0 (the cut, same size as the source) into the
+    1080x1920 frame [base]. Black bars are cropped away first in every layout.
+    For face mode `cmd_file` holds the camera moves (crop x/y over time, see camera_commands)."""
+    W, H, bars = an["W"], an["H"], an["bars"]
+    bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
+    bw, bh = _even(min(W - bx, bars["w"] * W)), _even(min(H - by, bars["h"] * H))
+    f = opts.frame or {}
     if opts.mode == "blur":
-        return (f"[0:v]split=2[b0][f0];[b0]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"
-                f"crop={OUT_W}:{OUT_H},boxblur=25:2,eq=brightness=-0.08[bg];[f0]scale={OUT_W}:-2[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
-    if opts.mode == "split":
-        cam = opts.cam or {"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.3}
-        cam_h = int(OUT_H * max(0.2, min(0.7, opts.split))) // 2 * 2
+        zoom = _clamp(float(f.get("zoom") or FIT_ZOOM), 0.5, 3.0)
+        fw = _even(OUT_W * zoom)
+        fh = _even(fw * bh / bw)
+        vw, vh = min(fw, OUT_W), min(fh, OUT_H)
+        px = _clamp(float(f["x"]) if f.get("x") is not None else 0.5, 0, 1)
+        cx = int((fw - vw) * px)
+        cy = int((fh - vh) / 2)
+        oy = int(_clamp(float(f["y"]) if f.get("y") is not None else 0.5, 0, 1) * OUT_H - vh / 2)
+        oy = int(_clamp(oy, 0, OUT_H - vh))
+        if opts.bg == "blur":
+            bg = (f"[b0]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,"
+                  f"scale={OUT_W}:{OUT_H}:flags=bicubic,eq=brightness=-0.1:saturation=1.15,setsar=1[bg]")
+        else:
+            color = "0x" + (opts.bg_color.lstrip("#") if opts.bg == "color" else "000000")
+            bg = f"[b0]scale={OUT_W}:{OUT_H},setsar=1,drawbox=c={color}:t=fill[bg]"
+        return (f"[0:v]crop={bw}:{bh}:{bx}:{by},split=2[b0][f0];{bg};"
+                f"[f0]scale={fw}:{fh}:flags=lanczos,crop={vw}:{vh}:{cx}:{cy}{_sharpen(OUT_H * bw / fw)},setsar=1[fg];"
+                f"[bg][fg]overlay=(W-w)/2:{oy}[base]")
+    if opts.mode == "split" and opts.cam:
+        cam = opts.cam
+        cam_h = int(OUT_H * _clamp(opts.split, 0.2, 0.7)) // 2 * 2
         game_h = OUT_H - cam_h
+        cxp, cyp = (_clamp(float(cam[k]), 0.0, 0.98) for k in ("x", "y"))
+        cwp, chp = (_clamp(float(cam[k]), 0.02, 1.0) for k in ("w", "h"))
+        cw, ch = _even(min(cwp, 1 - cxp) * W), _even(min(chp, 1 - cyp) * H)
+        # the gameplay window: the bottom panel's shape, inside the bars, moved / zoomed by the frame
         ar = OUT_W / game_h
-        cx, cy = (max(0.0, min(0.98, float(cam[k]))) for k in ("x", "y"))
-        cw, ch = (max(0.02, min(1.0, float(cam[k]))) for k in ("w", "h"))
+        gw = min(bw, bh * ar) / _clamp(float(f.get("zoom") or 1.0), 1.0, 4.0)
+        gh = gw / ar
+        gcx = float(f["x"]) * W if f.get("x") is not None else bx + bw / 2
+        gcy = float(f["y"]) * H if f.get("y") is not None else by + bh / 2
+        gx = int(_clamp(gcx - gw / 2, bx, bx + bw - gw))
+        gy = int(_clamp(gcy - gh / 2, by, by + bh - gh))
         return (f"[0:v]split=2[c0][g0];"
-                f"[c0]crop=iw*{min(cw, 1 - cx):.4f}:ih*{min(ch, 1 - cy):.4f}:iw*{cx:.4f}:ih*{cy:.4f},"
-                f"scale={OUT_W}:{cam_h}:force_original_aspect_ratio=increase,crop={OUT_W}:{cam_h},setsar=1[cam];"
-                f"[g0]crop='min(iw,ih*{ar:.5f})':'min(iw,ih*{ar:.5f})/{ar:.5f}',"
-                f"scale={OUT_W}:{game_h},setsar=1[game];[cam][game]vstack=2[base]")
-    return f"[0:v]crop=ih*9/16:ih,scale={OUT_W}:{OUT_H},setsar=1[base]"
+                f"[c0]crop={cw}:{ch}:{int(cxp * W)}:{int(cyp * H)},"
+                f"scale={OUT_W}:{cam_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={OUT_W}:{cam_h}"
+                f"{_sharpen(ch * OUT_H / cam_h)},setsar=1[cam];"
+                f"[g0]crop={_even(gw)}:{_even(gh)}:{gx}:{gy},scale={OUT_W}:{game_h}:flags=lanczos"
+                f"{_sharpen(gh * OUT_H / game_h)},setsar=1[game];[cam][game]vstack=2[base]")
+    if opts.mode == "face" and cmd_file and not opts.frame:
+        cw, ch = reframe.crop_size(an)
+        pw, ph = _even(cw * W), _even(ch * H)
+        return (f"[0:v]sendcmd=f={cmd_file},crop@cam=w={pw}:h={ph}:x=0:y={int(bars['y'] * H)},"
+                f"scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[base]")
+    x, y, pw, ph = fill_window(an, opts.frame)
+    return f"[0:v]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[base]"
+
+
+def camera_commands(an: dict, path: list, s: float, dur: float, fps: float,
+                    keeps: Optional[list[tuple[float, float]]] = None) -> str:
+    """sendcmd text moving the face-follow window, one line per output frame where it moves.
+    `s` is where the cut starts in the source; `keeps` the parts left after clean-up cuts."""
+    W, H = an["W"], an["H"]
+    cw, ch = reframe.crop_size(an)
+    pw, ph = _even(cw * W), _even(ch * H)
+    spans = keeps or [(s, s + dur)]
+    lines, last, out_t = [], None, 0.0
+    step = 1.0 / max(1.0, fps)
+    for a, b in spans:
+        t = a
+        while t < b:
+            x, y, _, _ = reframe.window_at(an, path, t)
+            px = int(_clamp(x * W, 0, W - pw)) // 2 * 2
+            py = int(_clamp(y * H, 0, H - ph)) // 2 * 2
+            if (px, py) != last:
+                lines.append(f"{out_t:.4f} crop@cam x {px}, crop@cam y {py};")
+                last = (px, py)
+            t += step
+            out_t += step
+    return "\n".join(lines) + "\n"
+
+
+_NVENC: Optional[bool] = None
+
+
+def nvenc_available() -> bool:
+    global _NVENC
+    if _NVENC is None:
+        try:
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "color=s=256x256:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"],
+                               capture_output=True, timeout=20)
+            _NVENC = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _NVENC = False
+    return _NVENC
+
+
+def video_encoder(opts: RenderOptions, allow_gpu: bool = True) -> list[str]:
+    """One high-quality encode: NVENC on an NVIDIA GPU (fast), else x264 at CRF 18."""
+    if allow_gpu and opts.encoder in ("auto", "nvenc") and nvenc_available():
+        return ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+                "-maxrate", "30M", "-bufsize", "60M", "-profile:v", "high"]
+    return ["-c:v", "libx264", "-preset", opts.preset, "-crf", "18"]
+
+
+def blank_analysis(path) -> dict:
+    """Framing info for a video nobody analysed: its size, no bars, nothing tracked."""
+    w, h = reframe.probe_size(path)
+    return {"v": reframe.VERSION, "a": 0.0, "b": 0.0, "W": w, "H": h, "fps": reframe.SAMPLE_FPS, "n": 0,
+            "bars": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cuts": [], "tracks": [], "motion": [],
+            "cam": None, "cam_kind": "none"}
 
 
 def _filter_path(p: Path, cwd: Path) -> str:
@@ -394,18 +492,20 @@ def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: C
             labels.append(f"[a{i}]")
     graph = ";".join(parts) + f";{''.join(labels)}concat=n={len(keeps)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else "")
     _run(["ffmpeg", "-y", "-loglevel", "error", "-i", cut, "-filter_complex", graph, "-map", "[v]",
-          *(["-map", "[a]", "-c:a", "aac"] if audio else []),
-          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", out], cancel)
+          *(["-map", "[a]", "-c:a", "aac", "-b:a", "256k"] if audio else []),
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", out], cancel)
 
 
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
-                fonts: Optional[Path] = None) -> Path:
+                fonts: Optional[Path] = None, analysis: Optional[dict] = None) -> Path:
     """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
 
     `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
-    caption lines (None = automatic), `fonts` a folder of font files for libass."""
+    caption lines (None = automatic), `fonts` a folder of font files for libass, `analysis`
+    the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing."""
+    from dataclasses import replace
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
     s = max(0.0, start - opts.pad)
@@ -414,18 +514,29 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     stem = out_path.stem
     tmp = out / f"_{stem}_cut.mp4"
     ass_name = f"_{stem}.ass"
-    enc = ["-c:v", "libx264", "-preset", opts.preset, "-crf", "20", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+    cmd_name = f"_{stem}_cam.txt"
+    audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
     try:
+        # near-lossless working copy, so the final encode is the only one that costs quality
         _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{dur:.2f}",
-              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-c:a", "aac", tmp], cancel)
+              "-c:v", "libx264", "-preset", fast, "-crf", "12", "-c:a", "aac", "-b:a", "256k", tmp], cancel)
         if style is None:  # old callers: build a style from the render options
             style = styles.resolve_style({"size": opts.font_size, "words": opts.words,
                                           "highlight_mode": "color" if opts.highlight else "none"})
+        an = analysis
+        if an is None or not an.get("n"):
+            an = reframe.analyse(src, s, e, cancel)
+        # split screen with no webcam box: the detected one, or follow the face instead
+        if opts.mode == "split" and not opts.cam:
+            opts = replace(opts, cam=an.get("cam")) if an.get("cam") else replace(opts, mode="face", frame=None)
+        if opts.mode == "split" and opts.seam:
+            style = {**style, "position": round(_clamp(opts.split, 0.2, 0.7) * 100, 1)}
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
         words = [w for seg in segs for w in seg.get("words", [])]
         cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
+        keeps = None
         if cuts:
             keeps = styles.keep_ranges(s, e, cuts)
             joined = out / f"_{stem}_joined.mp4"
@@ -436,45 +547,33 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             dur = e - s
         (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
                                     encoding="utf-8")
+        cmd_file = None
+        if opts.mode == "face" and not opts.frame:
+            if cancel():
+                raise Cancelled()
+            path = reframe.camera_path(an, opts.subject)["path"] if an.get("n") else []
+            (out / cmd_name).write_text(camera_commands(an, path, s, dur, probe_fps(tmp), keeps), encoding="utf-8")
+            cmd_file = cmd_name
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title)) else "null"
         final = out_path.name
         specs = image_specs(opts)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
-        if opts.mode == "face":
-            fps = probe_fps(tmp)
-            chain, top = image_chain("0:v", specs, 2)
-            pchain, top = progress_chain(top, style, dur)
-            graph = "".join(x + ";" for x in (chain, pchain) if x) + f"[{top}]{subs}[v]"
-            ff = subprocess.Popen(
-                ["ffmpeg", "-y", "-loglevel", "error",
-                 "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", f"{fps:.3f}", "-i", "-",
-                 "-i", tmp.name, *images, "-filter_complex", graph, "-map", "[v]", "-map", "1:a?",
-                 "-shortest", *enc, final],
-                stdin=subprocess.PIPE, cwd=out)
-            assert ff.stdin is not None
-            try:
-                for fr in face_track_frames(tmp, OUT_W, OUT_H):
-                    if cancel():
-                        ff.kill()
-                        raise Cancelled()
-                    ff.stdin.write(fr.tobytes())
-            finally:
-                try:
-                    ff.stdin.close()
-                except OSError:
-                    pass
-            if ff.wait() != 0:
-                raise RuntimeError("ffmpeg failed")
-        else:
-            chain, top = image_chain("base", specs, 1)
-            pchain, top = progress_chain(top, style, dur)
-            graph = base_filter(opts) + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
-            _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
-                  "-map", "[v]", "-map", "0:a?", "-shortest", *enc, final], cancel, cwd=out)
+        chain, top = image_chain("base", specs, 1)
+        pchain, top = progress_chain(top, style, dur)
+        graph = layout_filter(opts, an, cmd_file) + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
+               "-map", "[v]", "-map", "0:a?", "-shortest"]
+        try:
+            _run([*cmd, *video_encoder(opts), *audio, final], cancel, cwd=out)
+        except RuntimeError:
+            if video_encoder(opts)[1] != "h264_nvenc":
+                raise
+            _run([*cmd, *video_encoder(opts, allow_gpu=False), *audio, final], cancel, cwd=out)  # GPU busy / old driver
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
+        (out / cmd_name).unlink(missing_ok=True)
     return out_path
 
 
