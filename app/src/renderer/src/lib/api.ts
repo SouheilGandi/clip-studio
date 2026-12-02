@@ -120,6 +120,11 @@ export interface CaptionStyle {
   title_bg: string
   title_position: number
   title_duration: number
+  progress: 'none' | 'top' | 'bottom'
+  progress_color: string
+  progress_height: number
+  cut_silence: boolean
+  cut_fillers: boolean
 }
 
 export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
@@ -137,6 +142,7 @@ export interface ClipLook {
   own_style: Partial<CaptionStyle>
   edited: boolean
   captions: CaptionLine[]
+  words?: { w: string; s: number; e: number }[]
   campaign_id: number | null
   pad: number
   mode: 'face' | 'blur' | 'center'
@@ -232,6 +238,8 @@ export class Api {
   detectCam = (clipId: number) =>
     this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
+  addAssetData = (pngDataUrl: string) =>
+    this.req<{ file: string }>('/assets/data', { method: 'POST', body: JSON.stringify({ png_base64: pngDataUrl }) })
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   setPost = (clipId: number, post: PostTexts) =>
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })

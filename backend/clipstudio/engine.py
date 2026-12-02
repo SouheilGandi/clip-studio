@@ -364,6 +364,40 @@ def thumbnail(video: Path, out: Path, at: float = 1.0, width: int = 360) -> Path
     return out
 
 
+def progress_chain(top: str, style: dict, dur: float) -> tuple[str, str]:
+    """filter_complex text for a bar that fills from left to right over the clip, on top of [top]."""
+    where = style.get("progress", "none")
+    if where not in ("top", "bottom") or dur <= 0:
+        return "", top
+    h = max(4, min(40, int(style.get("progress_height") or 12))) // 2 * 2
+    color = "0x" + str(style.get("progress_color") or "#FFE500").lstrip("#")
+    y = 0 if where == "top" else OUT_H - h
+    return (f"color=c={color}:s={OUT_W}x{h}:d={dur:.2f}[pbar];"
+            f"[{top}][pbar]overlay=x='-w+w*t/{dur:.2f}':y={y}:shortest=1[pbv]"), "pbv"
+
+
+def has_audio(path: Path) -> bool:
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return bool(r.stdout.strip())
+
+
+def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: Callable[[], bool]) -> None:
+    """Keep only `keeps` (seconds from the start of `cut`) and join them: the clean-up cuts."""
+    audio = has_audio(cut)
+    parts, labels = [], []
+    for i, (a, b) in enumerate(keeps):
+        parts.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
+        labels.append(f"[v{i}]")
+        if audio:
+            parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            labels.append(f"[a{i}]")
+    graph = ";".join(parts) + f";{''.join(labels)}concat=n={len(keeps)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else "")
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", cut, "-filter_complex", graph, "-map", "[v]",
+          *(["-map", "[a]", "-c:a", "aac"] if audio else []),
+          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", out], cancel)
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
@@ -389,6 +423,17 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             style = styles.resolve_style({"size": opts.font_size, "words": opts.words,
                                           "highlight_mode": "color" if opts.highlight else "none"})
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
+        # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
+        words = [w for seg in segs for w in seg.get("words", [])]
+        cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
+        if cuts:
+            keeps = styles.keep_ranges(s, e, cuts)
+            joined = out / f"_{stem}_joined.mp4"
+            apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
+            joined.replace(tmp)
+            chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
+            e = s + sum(b - a for a, b in keeps)
+            dur = e - s
         (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
                                     encoding="utf-8")
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
@@ -399,7 +444,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         if opts.mode == "face":
             fps = probe_fps(tmp)
             chain, top = image_chain("0:v", specs, 2)
-            graph = (chain + ";" if chain else "") + f"[{top}]{subs}[v]"
+            pchain, top = progress_chain(top, style, dur)
+            graph = "".join(x + ";" for x in (chain, pchain) if x) + f"[{top}]{subs}[v]"
             ff = subprocess.Popen(
                 ["ffmpeg", "-y", "-loglevel", "error",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", f"{fps:.3f}", "-i", "-",
@@ -422,7 +468,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 raise RuntimeError("ffmpeg failed")
         else:
             chain, top = image_chain("base", specs, 1)
-            graph = base_filter(opts) + (";" + chain if chain else "") + f";[{top}]{subs}[v]"
+            pchain, top = progress_chain(top, style, dur)
+            graph = base_filter(opts) + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
             _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
                   "-map", "[v]", "-map", "0:a?", "-shortest", *enc, final], cancel, cwd=out)
     finally:
