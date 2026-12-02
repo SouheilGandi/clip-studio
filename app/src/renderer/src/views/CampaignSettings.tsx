@@ -1,0 +1,313 @@
+import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, FileText, ImagePlus, Loader2, Save, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { Api, Campaign, CampaignRules, LogoPos } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select, Textarea } from '@/components/ui/field'
+
+const IMAGE_EXT = /\.(png|jpe?g|webp)$/i
+
+/** One item per line. Keeps its own text while typing so new lines aren't eaten. */
+function ListInput({ value, onChange, placeholder, rows = 2 }: {
+  value: string[]; onChange: (v: string[]) => void; placeholder?: string; rows?: number
+}) {
+  const [text, setText] = useState(value.join('\n'))
+  const focused = useRef(false)
+  useEffect(() => { if (!focused.current) setText(value.join('\n')) }, [value])
+  return (
+    <Textarea rows={rows} value={text} placeholder={placeholder}
+      onFocus={() => { focused.current = true }}
+      onBlur={() => { focused.current = false; setText(value.join('\n')) }}
+      onChange={(e) => {
+        setText(e.target.value)
+        onChange(e.target.value.split('\n').map((s) => s.trim()).filter(Boolean))
+      }} />
+  )
+}
+
+function TriState({ value, onChange, yes, no }: { value: boolean | null; onChange: (v: boolean | null) => void; yes: string; no: string }) {
+  return (
+    <Select value={value === null ? '' : value ? 'yes' : 'no'}
+      onChange={(e) => onChange(e.target.value === '' ? null : e.target.value === 'yes')}>
+      <option value="">Rules don't say (use Settings)</option>
+      <option value="yes">{yes}</option>
+      <option value="no">{no}</option>
+    </Select>
+  )
+}
+
+const numOrNull = (v: string) => (v === '' ? null : Math.max(1, Math.round(Number(v)) || 1))
+
+const POSITIONS: { id: LogoPos; label: string; cls: string }[] = [
+  { id: 'tl', label: 'Top left', cls: 'top-[3%] left-[4%]' },
+  { id: 'tr', label: 'Top right', cls: 'top-[3%] right-[4%]' },
+  { id: 'bl', label: 'Bottom left', cls: 'bottom-[9%] left-[4%]' },
+  { id: 'br', label: 'Bottom right', cls: 'bottom-[9%] right-[4%]' }
+]
+
+function LogoCard({ api, campaign, rules, setRules }: {
+  api: Api; campaign: Campaign; rules: CampaignRules; setRules: (r: CampaignRules) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [drag, setDrag] = useState(false)
+
+  async function upload(path: string | undefined) {
+    if (!path) return
+    setErr(null)
+    setBusy(true)
+    try {
+      await api.setLogo(campaign.id, path)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const pos = POSITIONS.find((p) => p.id === rules.logo_position) ?? POSITIONS[1]
+  return (
+    <Card className={cn(drag && 'border-accent ring-2 ring-accent/30')}
+      onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false) }}
+      onDrop={(e) => {
+        e.preventDefault(); setDrag(false)
+        const f = Array.from(e.dataTransfer.files).find((x) => IMAGE_EXT.test(x.name))
+        if (f) upload(window.desktop.pathForFile(f)); else setErr('Drop a PNG, JPG or WEBP image')
+      }}>
+      <CardHeader><CardTitle className="flex items-center gap-2"><ImagePlus size={16} /> Logo</CardTitle></CardHeader>
+      <CardBody className="grid grid-cols-[120px_1fr] gap-5">
+        <div className="relative aspect-[9/16] overflow-hidden rounded-lg border border-line bg-gradient-to-b from-panel-2 to-black">
+          <div className="absolute inset-x-[12%] top-[14%] rounded bg-white/90 py-0.5 text-center text-[7px] font-bold text-black">HOOK TITLE</div>
+          <div className="absolute inset-x-[10%] bottom-[30%] text-center text-[8px] font-black text-white">CAPTIONS HERE</div>
+          {campaign.logo_path && (
+            <img src={api.logoUrl(campaign.id, campaign.updated_at)} alt="logo"
+              className={cn('absolute object-contain', pos.cls)}
+              style={{ width: `${rules.logo_scale * 100}%`, opacity: rules.logo_opacity }} />
+          )}
+        </div>
+        <div className="space-y-4">
+          {rules.logo_required && !campaign.logo_path && (
+            <p className="flex items-center gap-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn">
+              <AlertTriangle size={14} /> The rules ask for a logo on every clip. Add it here.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={async () => upload((await window.desktop.pickFiles('image'))[0])}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
+              {campaign.logo_path ? 'Replace' : 'Add logo'}
+            </Button>
+            {campaign.logo_path && (
+              <Button size="sm" variant="ghost" onClick={() => api.removeLogo(campaign.id)}><X size={14} /> Remove</Button>
+            )}
+            <span className="self-center text-[11px] text-muted">or drop an image here · PNG with transparency looks best</span>
+          </div>
+          <div>
+            <Label>Position</Label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {POSITIONS.map((p) => (
+                <button key={p.id} onClick={() => setRules({ ...rules, logo_position: p.id })}
+                  className={cn('rounded-md border px-2 py-1.5 text-xs cursor-pointer',
+                    p.id === pos.id ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-ink')}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <Label>Size · {Math.round(rules.logo_scale * 100)}% of width</Label>
+              <input type="range" min={5} max={40} value={Math.round(rules.logo_scale * 100)} className="w-full accent-[var(--color-accent)]"
+                onChange={(e) => setRules({ ...rules, logo_scale: Number(e.target.value) / 100 })} />
+            </div>
+            <div>
+              <Label>Opacity · {Math.round(rules.logo_opacity * 100)}%</Label>
+              <input type="range" min={20} max={100} value={Math.round(rules.logo_opacity * 100)} className="w-full accent-[var(--color-accent)]"
+                onChange={(e) => setRules({ ...rules, logo_opacity: Number(e.target.value) / 100 })} />
+            </div>
+          </div>
+          {err && <p className="text-xs text-bad">{err}</p>}
+        </div>
+      </CardBody>
+    </Card>
+  )
+}
+
+/** Rules (pasted or PDF, read by the AI into a checklist you confirm) and logo of one campaign. */
+export function CampaignSettings({ api, campaign, onDeleted }: { api: Api; campaign: Campaign; onDeleted: () => void }) {
+  const [name, setName] = useState(campaign.name)
+  const [rulesText, setRulesText] = useState(campaign.rules_text)
+  const [rules, setRules] = useState<CampaignRules>(campaign.rules)
+  const [pdf, setPdf] = useState('')
+  const [reading, setReading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [fromAi, setFromAi] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  // a different campaign was opened: reset the form
+  useEffect(() => {
+    setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules)
+    setPdf(''); setFromAi(false); setErr(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [campaign.id])
+
+  const dirty = name !== campaign.name || rulesText !== campaign.rules_text || JSON.stringify(rules) !== JSON.stringify(campaign.rules)
+  const set = <K extends keyof CampaignRules>(k: K, v: CampaignRules[K]) => setRules({ ...rules, [k]: v })
+
+  async function read() {
+    setErr(null)
+    setReading(true)
+    try {
+      const r = await api.readRules(campaign.id, rulesText, pdf)
+      // keep the logo look you already chose unless the rules name a position
+      setRules({ ...r.rules, logo_scale: rules.logo_scale, logo_opacity: rules.logo_opacity })
+      setRulesText(r.rules_text)
+      setPdf('')
+      setFromAi(true)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setReading(false)
+    }
+  }
+
+  async function save() {
+    setErr(null)
+    setSaving(true)
+    try {
+      const c = await api.editCampaign(campaign.id, { name: name.trim() || campaign.name, rules_text: rulesText, rules })
+      setRules(c.rules)
+      setFromAi(false)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(`Delete campaign "${campaign.name}"? Its projects and clips stay, under "No campaign".`)) return
+    await api.deleteCampaign(campaign.id)
+    onDeleted()
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex items-center justify-between">
+          <CardTitle className="flex items-center gap-2"><FileText size={16} /> Rules</CardTitle>
+          <span className="text-xs text-muted">Paste them or attach the PDF, then let the AI read them</span>
+        </CardHeader>
+        <CardBody className="space-y-3">
+          <div>
+            <Label>Campaign name</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <Textarea rows={5} value={rulesText} onChange={(e) => setRulesText(e.target.value)}
+            placeholder="Paste the campaign rules here (length, logo, captions, what to clip, what's banned…)" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={async () => setPdf((await window.desktop.pickFiles('pdf'))[0] ?? pdf)}>
+              <FileText size={14} /> {pdf ? 'Change PDF' : 'Attach PDF'}
+            </Button>
+            {pdf && <span className="flex items-center gap-1 rounded-md bg-panel-2 px-2 py-1 text-xs">{pdf.split(/[\\/]/).pop()}
+              <button className="cursor-pointer text-muted hover:text-ink" onClick={() => setPdf('')}><X size={12} /></button></span>}
+            <Button size="sm" variant="primary" className="ml-auto" disabled={reading || (!rulesText.trim() && !pdf)} onClick={read}>
+              {reading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} {reading ? 'Reading…' : 'Read rules with AI'}
+            </Button>
+          </div>
+        </CardBody>
+      </Card>
+
+      <Card className={cn(fromAi && 'border-accent/50')}>
+        <CardHeader className="flex items-center justify-between">
+          <CardTitle>Settings from the rules</CardTitle>
+          {fromAi && <span className="text-xs text-accent">Filled by the AI: check them, then save</span>}
+        </CardHeader>
+        <CardBody className="space-y-4">
+          <div>
+            <Label>Summary</Label>
+            <Input value={rules.summary} onChange={(e) => set('summary', e.target.value)} placeholder="One line about the campaign" />
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            <div>
+              <Label>Min length (s)</Label>
+              <Input type="number" value={rules.min_len ?? ''} placeholder="Settings" onChange={(e) => set('min_len', numOrNull(e.target.value))} />
+            </div>
+            <div>
+              <Label>Max length (s)</Label>
+              <Input type="number" value={rules.max_len ?? ''} placeholder="Settings" onChange={(e) => set('max_len', numOrNull(e.target.value))} />
+            </div>
+            <div>
+              <Label>Clips per video</Label>
+              <Input type="number" value={rules.num_picks ?? ''} placeholder="Settings" onChange={(e) => set('num_picks', numOrNull(e.target.value))} />
+            </div>
+            <div>
+              <Label>Language</Label>
+              <Select value={rules.language ?? ''} onChange={(e) => set('language', e.target.value || null)}>
+                <option value="">Any</option>
+                <option value="en">English</option>
+                <option value="fr">French</option>
+                <option value="ar">Arabic</option>
+                <option value="es">Spanish</option>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Captions</Label>
+              <TriState value={rules.captions} onChange={(v) => set('captions', v)} yes="Required" no="Not allowed" />
+            </div>
+            <div>
+              <Label>Hook title at the top</Label>
+              <TriState value={rules.hook_title} onChange={(v) => set('hook_title', v)} yes="Show it" no="Not allowed" />
+            </div>
+          </div>
+          <div>
+            <Label hint="Told to the AI when it picks moments">What to clip</Label>
+            <Textarea rows={2} value={rules.picking_guidance} onChange={(e) => set('picking_guidance', e.target.value)}
+              placeholder="e.g. only moments about the product, funny reactions, business advice…" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label hint="One per line, the AI avoids these">Not allowed</Label>
+              <ListInput value={rules.banned} onChange={(v) => set('banned', v)} placeholder="politics&#10;competitor names" />
+            </div>
+            <div>
+              <Label hint="One per line">Must mention / tag</Label>
+              <ListInput value={rules.required_mentions} onChange={(v) => set('required_mentions', v)} placeholder="@brand" />
+            </div>
+            <div>
+              <Label hint="One per line, used for post captions later">Hashtags</Label>
+              <ListInput value={rules.hashtags} onChange={(v) => set('hashtags', v)} placeholder="#brand" />
+            </div>
+            <div>
+              <Label hint="One per line">Other rules</Label>
+              <ListInput value={rules.other_rules} onChange={(v) => set('other_rules', v)} placeholder="Post within 24h of the video" />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input type="checkbox" checked={rules.logo_required} onChange={(e) => set('logo_required', e.target.checked)} className="accent-[var(--color-accent)]" />
+            The rules require a logo on every clip
+          </label>
+        </CardBody>
+      </Card>
+
+      <LogoCard api={api} campaign={campaign} rules={rules} setRules={setRules} />
+
+      {err && <div className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{err}</div>}
+      <div className="sticky bottom-0 flex items-center gap-2 border-t border-line bg-bg/90 py-3 backdrop-blur">
+        <Button variant="primary" disabled={!dirty || saving} onClick={save}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save campaign
+        </Button>
+        {dirty && <Button variant="ghost" onClick={() => { setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules); setFromAi(false) }}>
+          <Undo2 size={15} /> Undo changes</Button>}
+        {saved && <span className="text-xs text-good">Saved. New clips and re-renders use it.</span>}
+        <Button variant="danger" className="ml-auto" onClick={remove}><Trash2 size={15} /> Delete campaign</Button>
+      </div>
+    </div>
+  )
+}
