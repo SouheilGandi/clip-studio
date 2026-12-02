@@ -62,6 +62,10 @@ class AssetSource(BaseModel):
     path: str  # an image on this computer
 
 
+class AssetData(BaseModel):
+    png_base64: str = Field(max_length=4_000_000)  # an image made in the app (emoji sticker)
+
+
 class NewClip(BaseModel):
     start: float
     end: float
@@ -287,6 +291,22 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         name = hashlib.sha1(src.read_bytes()).hexdigest()[:16] + ext
         if not (queue.assets / name).exists():
             shutil.copy2(src, queue.assets / name)
+        return {"file": name}
+
+    @app.post("/assets/data")
+    def add_asset_data(body: AssetData):
+        import base64
+        import hashlib
+        try:
+            raw = base64.b64decode(body.png_base64.split(",")[-1], validate=True)
+        except ValueError:
+            raise HTTPException(400, "not a base64 image")
+        if not raw.startswith(b"\x89PNG"):
+            raise HTTPException(400, "send a PNG image")
+        queue.assets.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha1(raw).hexdigest()[:16] + ".png"
+        if not (queue.assets / name).exists():
+            (queue.assets / name).write_bytes(raw)
         return {"file": name}
 
     @app.get("/assets/{name}")

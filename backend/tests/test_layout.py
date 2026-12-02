@@ -65,3 +65,36 @@ def test_split_layout_overlays_and_remembered_cam(tmp_path, sample_video, monkey
         d = client.post(f"/clips/{clip['id']}/detect-cam").json()
         assert d["source"] == "saved" and d["cam"]["x"] == 0.7
         assert app.state.db.layout("channel:somestreamer")["split"] == 0.35
+
+
+def test_progress_bar_and_emoji_sticker_asset(tmp_path, sample_video, monkeypatch):
+    import base64
+    from conftest import FAKE_SEGS
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
+                        '[{"start": 1, "end": 9, "title": "", "score": 50}]')
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "mode": "center", "captions": False,
+                                                 "title": False, "pad": 0}})
+        jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
+        clip = _wait_clips(client, jid)[0]
+        r = client.patch(f"/clips/{clip['id']}", json={"render": True, "style": {
+            "progress": "bottom", "progress_color": "#FF0000", "progress_height": 20}})
+        assert r.status_code == 200
+        clip = _wait_clips(client, jid)[0]
+        assert client.get(f"/clips/{clip['id']}/look").json()["style"]["progress"] == "bottom"
+        # late in the clip the bar has passed the middle; early on it has not
+        late = _pixel(clip["path"], 540, 1910, t=6.5)
+        early = _pixel(clip["path"], 1000, 1910, t=1.0)
+        assert late[0] > 200 and late[1] < 60 and late[2] < 60, late
+        assert not (early[0] > 200 and early[1] < 60 and early[2] < 60), early
+        # emoji stickers come from the app as PNG data
+        png = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=yellow:size=64x64",
+                              "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+                             capture_output=True, check=True).stdout
+        f = client.post("/assets/data", json={"png_base64": "data:image/png;base64," + base64.b64encode(png).decode()}).json()["file"]
+        assert f.endswith(".png") and client.get(f"/assets/{f}").status_code == 200
+        assert client.post("/assets/data", json={"png_base64": base64.b64encode(b"hello").decode()}).status_code == 400

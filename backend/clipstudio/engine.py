@@ -364,6 +364,18 @@ def thumbnail(video: Path, out: Path, at: float = 1.0, width: int = 360) -> Path
     return out
 
 
+def progress_chain(top: str, style: dict, dur: float) -> tuple[str, str]:
+    """filter_complex text for a bar that fills from left to right over the clip, on top of [top]."""
+    where = style.get("progress", "none")
+    if where not in ("top", "bottom") or dur <= 0:
+        return "", top
+    h = max(4, min(40, int(style.get("progress_height") or 12))) // 2 * 2
+    color = "0x" + str(style.get("progress_color") or "#FFE500").lstrip("#")
+    y = 0 if where == "top" else OUT_H - h
+    return (f"color=c={color}:s={OUT_W}x{h}:d={dur:.2f}[pbar];"
+            f"[{top}][pbar]overlay=x='-w+w*t/{dur:.2f}':y={y}:shortest=1[pbv]"), "pbv"
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
@@ -399,7 +411,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         if opts.mode == "face":
             fps = probe_fps(tmp)
             chain, top = image_chain("0:v", specs, 2)
-            graph = (chain + ";" if chain else "") + f"[{top}]{subs}[v]"
+            pchain, top = progress_chain(top, style, dur)
+            graph = "".join(x + ";" for x in (chain, pchain) if x) + f"[{top}]{subs}[v]"
             ff = subprocess.Popen(
                 ["ffmpeg", "-y", "-loglevel", "error",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", f"{fps:.3f}", "-i", "-",
@@ -422,7 +435,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 raise RuntimeError("ffmpeg failed")
         else:
             chain, top = image_chain("base", specs, 1)
-            graph = base_filter(opts) + (";" + chain if chain else "") + f";[{top}]{subs}[v]"
+            pchain, top = progress_chain(top, style, dur)
+            graph = base_filter(opts) + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
             _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
                   "-map", "[v]", "-map", "0:a?", "-shortest", *enc, final], cancel, cwd=out)
     finally:

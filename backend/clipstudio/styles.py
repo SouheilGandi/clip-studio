@@ -37,6 +37,10 @@ DEFAULT_STYLE: dict = {
     "title_bg": "#FFFFFF",
     "title_position": 14,       # % from the top
     "title_duration": 3.5,      # seconds
+    # progress bar across the clip
+    "progress": "none",         # none | top | bottom
+    "progress_color": "#FFE500",
+    "progress_height": 12,      # px on the 1080x1920 frame
 }
 
 PRESETS: dict[str, dict] = {
@@ -83,15 +87,18 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = bool(v)
             elif isinstance(base, int):
                 lo, hi = {"size": (20, 220), "title_size": (20, 200), "outline": (0, 30), "shadow": (0, 20),
-                          "words": (1, 8), "position": (5, 95), "title_position": (2, 60)}.get(k, (0, 999))
+                          "words": (1, 8), "position": (5, 95), "title_position": (2, 60),
+                          "progress_height": (4, 40)}.get(k, (0, 999))
                 out[k] = max(lo, min(hi, int(round(float(v)))))
             elif isinstance(base, float):
                 out[k] = max(0.0, min(30.0, float(v)))
-            elif k in ("color", "highlight", "outline_color", "title_color", "title_bg"):
+            elif k in ("color", "highlight", "outline_color", "title_color", "title_bg", "progress_color"):
                 if HEX.match(str(v)):
                     out[k] = str(v).upper()
             elif k == "highlight_mode":
                 out[k] = v if v in ("color", "none") else "color"
+            elif k == "progress":
+                out[k] = v if v in ("none", "top", "bottom") else "none"
             elif k == "animation":
                 out[k] = v if v in ("pop", "none") else "none"
             elif k == "preset":
