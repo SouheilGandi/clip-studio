@@ -12,7 +12,8 @@ def test_to_sec():
 def test_parse_picks_tolerates_text_and_bad_rows():
     raw = 'Sure! ```json\n[{"start": "0:05", "end": 30, "title": "Hook"}, {"start": 50, "end": 40}, {"x": 1}]\n```'
     picks = engine.parse_picks(raw)
-    assert picks == [{"start": 5.0, "end": 30.0, "title": "Hook", "why": ""}]
+    assert picks == [{"start": 5.0, "end": 30.0, "title": "Hook", "why": "", "score": None}]
+    assert engine.parse_picks('[{"start": 1, "end": 9, "score": "140"}]')[0]["score"] == 100
 
 
 def test_parse_picks_rejects_empty():

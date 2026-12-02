@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import engine
+from .campaigns import apply_campaign
 from .ai import build_prompt, pick_clips
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
@@ -45,13 +46,13 @@ class JobQueue:
         for jid in self.db.jobs_with_status("queued"):
             self._submit(jid)
 
-    def add(self, sources: list[str], options: dict) -> list[int]:
+    def add(self, sources: list[str], options: dict, campaign_id: int | None = None) -> list[int]:
         ids = []
         for src in sources:
             src = src.strip()
             if not src:
                 continue
-            jid = self.db.add_job(src, options)
+            jid = self.db.add_job(src, options, campaign_id)
             ids.append(jid)
             self._emit_job(jid)
             self._submit(jid)
@@ -140,21 +141,34 @@ class JobQueue:
             self._cancel.discard(jid)
         self.pool.submit(self._pick_more_safe, jid, max(1, min(int(count), 10)))
 
+    def _options(self, job: dict) -> tuple[dict, engine.RenderOptions, str]:
+        """App settings < campaign rules < options set on the job at upload.
+
+        Read fresh every time, so moving a project into a campaign or editing the campaign
+        applies to the next pick / re-render."""
+        s = self.settings.get()
+        job_opts = job.get("options") or {}
+        opts = {**s, **job_opts}
+        render = {**s["render"], **(job_opts.get("render") or {})}
+        campaign = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        opts, render, guidance = apply_campaign(opts, render, campaign, set(job_opts))
+        for k, v in (job_opts.get("render") or {}).items():
+            render[k] = v  # explicit upload choices (crop mode...) still win
+        return opts, engine.RenderOptions.from_dict(render), guidance
+
     def _context(self, jid: int):
         job = self.db.job(jid)
         assert job and job.get("workdir")
         workdir = Path(job["workdir"])
         src = next(workdir.glob("source.*"))
         segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
-        s = self.settings.get()
-        opts = {**s, **job["options"]}
-        render_opts = engine.RenderOptions.from_dict({**s["render"], **(job["options"].get("render") or {})})
-        return job, workdir, src, segs, opts, render_opts
+        opts, render_opts, guidance = self._options(job)
+        return job, workdir, src, segs, opts, render_opts, guidance
 
     def _render_one(self, cid: int, cancel=lambda: False) -> None:
         c = self.db.clip(cid)
         assert c is not None
-        job, workdir, src, segs, _opts, render_opts = self._context(c["job_id"])
+        job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel)
@@ -177,12 +191,12 @@ class JobQueue:
     def _pick_more_safe(self, jid: int, count: int) -> None:
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         try:
-            job, workdir, src, segs, opts, _ = self._context(jid)
+            job, workdir, src, segs, opts, _, guidance = self._context(jid)
             existing = self.db.clips(jid)
             avoid = [(c["start"], c["end"]) for c in existing]
             self._set(jid, status="picking", progress=0, message=f"asking the AI for {count} more moments")
             prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(job["duration"] or 0), count,
-                                  int(opts["min_len"]), int(opts["max_len"]), avoid=avoid)
+                                  int(opts["min_len"]), int(opts["max_len"]), avoid=avoid, guidance=guidance)
             try:
                 picks, provider = pick_clips(prompt, opts, log=lambda m: self._set(jid, message=m))
             except ProviderError as e:
@@ -192,7 +206,8 @@ class JobQueue:
                 min(p["end"], e) - max(p["start"], s) > 0.5 * (p["end"] - p["start"]) for s, e in avoid)]
             if not picks:
                 raise RuntimeError("the AI found no new moments that don't overlap existing clips")
-            ids = [self.db.add_clip(jid, p["start"], min(p["end"], dur), p["title"], p.get("why", "")) for p in picks]
+            ids = [self.db.add_clip(jid, p["start"], min(p["end"], dur), p["title"], p.get("why", ""), p.get("score"))
+                   for p in picks]
             for n, cid in enumerate(ids, 1):
                 if cancel():
                     raise engine.Cancelled()
@@ -270,8 +285,7 @@ class JobQueue:
         s = self.settings.get()
         job = self.db.job(jid)
         assert job is not None
-        opts = {**s, **job["options"]}  # per-job options (preset) win over global settings
-        render_opts = engine.RenderOptions.from_dict({**s["render"], **(job["options"].get("render") or {})})
+        opts, render_opts, guidance = self._options(job)
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         work_root = Path(s["work_dir"])
         work_root.mkdir(parents=True, exist_ok=True)
@@ -323,7 +337,8 @@ class JobQueue:
         # 3. AI picks ----------------------------------------------------
         picks_path = workdir / "picks.json"
         prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration),
-                              int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"]))
+                              int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"]),
+                              guidance=guidance)
         (workdir / "transcript_for_claude.txt").write_text(prompt, encoding="utf-8")  # manual backup
         if picks_path.exists():
             picks = json.loads(picks_path.read_text(encoding="utf-8"))
