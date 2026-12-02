@@ -111,23 +111,72 @@ class JobQueue:
         self.hub.publish({"type": "clips", "job_id": jid})
         return len(posts)
 
-    def export(self, job_ids: list[int], folder_name: str, write_posts: bool = True) -> dict:
-        """Copy approved clips of these projects (with post texts) into the export folder."""
+    def _rules_lang(self, job: dict) -> tuple[dict, str | None]:
+        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        lang = None
+        if job.get("workdir") and (Path(job["workdir"]) / "meta.json").exists():
+            lang = json.loads((Path(job["workdir"]) / "meta.json").read_text(encoding="utf-8")).get("language")
+        return (camp or {}).get("rules") or {}, lang
+
+    def suggest_titles(self, cid: int) -> list[str]:
+        """Three hook title ideas for a clip (not saved: the editor shows them to pick)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        rules, lang = self._rules_lang(job)
+        try:
+            titles, _p = ask(publish.titles_prompt(c, self._segs(job), rules, lang), self.settings.get(),
+                             parse=publish.parse_titles)
+        except ProviderError as e:
+            raise ValueError(str(e))
+        return titles
+
+    def clean_captions(self, cid: int, lines: list[dict] | None = None) -> list[dict]:
+        """Fix transcription mistakes in a clip's caption lines (not saved: the editor
+        applies them like any edit, so Undo works)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        lines = [{"s": float(x["s"]), "e": float(x["e"]), "text": str(x.get("text", ""))}
+                 for x in (lines if lines is not None else self.clip_look(cid)["captions"])]
+        if not lines:
+            raise ValueError("this clip has no captions")
+        rules, _lang = self._rules_lang(job)
+        try:
+            out, _p = ask(publish.clean_prompt(lines, rules), self.settings.get(),
+                          parse=lambda raw: publish.parse_clean(raw, lines))
+        except ProviderError as e:
+            raise ValueError(str(e))
+        return out
+
+    def export(self, job_ids: list[int], folder_name: str, write_posts: bool = True,
+               clip_ids: list[int] | None = None) -> dict:
+        """Copy approved clips of these projects (or exactly `clip_ids`) with their post texts
+        into the export folder. Clips edited since their last render are rebuilt first."""
         s = self.settings.get()
         root = Path(s.get("export_dir") or (Path(s["work_dir"]) / "exports"))
         dest = root / engine.slug(folder_name, 60)
         picked, failed_posts = [], 0
+        def wanted(c: dict) -> bool:
+            if clip_ids is not None:
+                return c["id"] in clip_ids and c["status"] in ("ready", "approved")
+            return c["status"] == "approved"
+
+        rendered = 0
         for jid in job_ids:
             job = self.db.job(jid)
             if not job:
                 continue
-            if write_posts:
+            ids = [c["id"] for c in self.db.clips(jid) if wanted(c)]
+            rendered += self.render_changed(ids)
+            if write_posts and ids:
                 try:
-                    self.write_posts(jid, [c["id"] for c in self.db.clips(jid) if c["status"] == "approved"],
-                                     only_missing=True)
+                    self.write_posts(jid, ids, only_missing=True)
                 except ValueError:
                     failed_posts += 1
-            picked += [(c, job) for c in self.db.clips(jid) if c["status"] == "approved"]
+            picked += [(c, job) for c in self.db.clips(jid) if wanted(c)]
         files = publish.export_clips(picked, dest)
         now = time.time()
         for c, job in picked:
@@ -136,7 +185,7 @@ class JobQueue:
             job = self.db.job(jid)
             self.db.update_job(jid, options={**job["options"], "exported_at": now})
             self.hub.publish({"type": "clips", "job_id": jid})
-        return {"folder": str(dest), "count": len(files), "posts_failed": failed_posts}
+        return {"folder": str(dest), "count": len(files), "posts_failed": failed_posts, "rendered": rendered}
 
     def add(self, sources: list[str], options: dict, campaign_id: int | None = None) -> list[int]:
         ids = []
@@ -186,12 +235,15 @@ class JobQueue:
     def edit_clip(self, cid: int, start: float | None = None, end: float | None = None,
                   title: str | None = None, style: dict | None = None, captions: list | None = None,
                   reset_style: bool = False, reset_captions: bool = False,
-                  layout: dict | None = None, overlays: list | None = None) -> dict:
-        """Change a clip's range, hook title, style or caption text, then re-render it."""
+                  layout: dict | None = None, overlays: list | None = None, render: bool = False) -> dict:
+        """Change a clip's range, hook title, style or caption text.
+
+        The editor previews changes live, so by default the clip is only marked as changed
+        (needs_render) and the video file is rebuilt on export. `render=True` rebuilds now."""
         c = self.db.clip(cid)
         if not c:
             raise KeyError("clip not found")
-        if c["status"] == "rendering":
+        if render and c["status"] == "rendering":
             raise ValueError("clip is still rendering")
         job = self.db.job(c["job_id"])
         dur = (job or {}).get("duration") or 1e9
@@ -234,6 +286,10 @@ class JobQueue:
                               "s": None if o.get("s") in (None, "") else max(0.0, float(o["s"])),
                               "e": None if o.get("e") in (None, "") else max(0.0, float(o["e"]))})
             fields["overlays"] = clean
+        if not render:
+            self.db.update_clip(cid, needs_render=1, **fields)
+            self.hub.publish({"type": "clips", "job_id": c["job_id"]})
+            return self.db.clip(cid) or {}
         self.db.update_clip(cid, status="rendering", **fields)
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
         self.render_pool.submit(self._rerender_safe, cid)
@@ -305,8 +361,8 @@ class JobQueue:
                          if render.logo else None)}
 
     def apply_style_everywhere(self, cid: int) -> int:
-        """Make this clip's style the campaign's (or, with no campaign, the project's) and
-        re-render every clip there. Returns how many clips are re-rendering."""
+        """Make this clip's style the campaign's (or, with no campaign, the project's).
+        Every clip there is marked to be rebuilt on export. Returns how many clips changed."""
         c = self.db.clip(cid)
         if not c:
             raise KeyError("clip not found")
@@ -327,9 +383,8 @@ class JobQueue:
         n = 0
         for x in ids:
             clip = self.db.clip(x)
-            if clip and clip["status"] in ("ready", "approved", "rejected", "failed"):
-                self.db.update_clip(x, status="rendering")
-                self.render_pool.submit(self._rerender_safe, x)
+            if clip and clip["status"] in ("ready", "approved", "rejected", "failed", "rendering"):
+                self.db.update_clip(x, needs_render=1)
                 n += 1
         for jid in {self.db.clip(x)["job_id"] for x in ids if self.db.clip(x)}:
             self.hub.publish({"type": "clips", "job_id": jid})
@@ -405,7 +460,9 @@ class JobQueue:
         camp_layer = normalize_rules(camp["rules"]).get("style") if camp else None
         return styles.resolve_style(app_layer, camp_layer, clip.get("style"))
 
-    def _render_one(self, cid: int, cancel=lambda: False) -> None:
+    EDIT_KEYS = ("start", "end", "title", "style", "captions", "layout", "overlays")
+
+    def _render_one(self, cid: int, cancel=lambda: False, status: str = "ready") -> None:
         c = self.db.clip(cid)
         assert c is not None
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
@@ -417,7 +474,42 @@ class JobQueue:
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
-        self.db.update_clip(cid, status="ready", path=str(out), error=None)
+            Path(old).with_suffix(".jpg").unlink(missing_ok=True)
+        out.with_suffix(".jpg").unlink(missing_ok=True)  # thumbnail is made again from the new file
+        now = self.db.clip(cid) or c
+        fresh = all(now.get(k) == c.get(k) for k in self.EDIT_KEYS)  # not edited while rendering
+        self.db.update_clip(cid, status=status, path=str(out), error=None,
+                            **({"needs_render": 0} if fresh else {}))
+
+    def thumbnail(self, cid: int) -> Path:
+        """A small JPEG frame of the clip for the grid, made once next to the clip file."""
+        c = self.db.clip(cid)
+        if not c or not c.get("path") or not Path(c["path"]).exists():
+            raise KeyError("clip file not found")
+        video = Path(c["path"])
+        thumb = video.with_suffix(".jpg")
+        if not thumb.exists() or thumb.stat().st_mtime < video.stat().st_mtime:
+            engine.thumbnail(video, thumb)
+        return thumb
+
+    def render_changed(self, clip_ids: list[int]) -> int:
+        """Rebuild the video of clips edited since their last render (before export).
+        Keeps their review status. Returns how many were rebuilt."""
+        n = 0
+        for cid in clip_ids:
+            c = self.db.clip(cid)
+            if not c or not c.get("needs_render") or c["status"] in ("rendering", "pending"):
+                continue
+            job = self.db.job(c["job_id"]) or {}
+            if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
+                continue  # source already cleaned up: export the last render
+            try:
+                self._render_one(cid, status=c["status"] if c["status"] in ("approved", "rejected") else "ready")
+                n += 1
+            except Exception as e:
+                traceback.print_exc()
+                self.db.update_clip(cid, error=str(e)[:500])
+        return n
 
     def _rerender_safe(self, cid: int) -> None:
         c = self.db.clip(cid)

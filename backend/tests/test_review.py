@@ -42,10 +42,26 @@ def test_approve_reject_reset(done_job):
     assert client.post(f"/clips/{cid}/explode").status_code == 404
 
 
+def test_edit_clip_saves_without_render_then_export_rebuilds(done_job, tmp_path):
+    client, jid = done_job
+    clip = client.get(f"/jobs/{jid}").json()["clips"][0]
+    client.post(f"/clips/{clip['id']}/approve")
+    r = client.patch(f"/clips/{clip['id']}", json={"start": 2, "end": 9, "title": "Live edit"})
+    assert r.status_code == 200
+    c = r.json()
+    assert c["status"] == "approved" and c["needs_render"] == 1 and c["path"] == clip["path"]
+    # export rebuilds the changed clip first and keeps it approved
+    out = client.post("/export", json={"job_id": jid, "write_posts": False}).json()
+    assert out["count"] == 1 and out["rendered"] == 1
+    c = client.get(f"/jobs/{jid}").json()["clips"][0]
+    assert c["status"] == "approved" and c["needs_render"] == 0 and c["path"].endswith("01_Live_edit.mp4")
+    assert 6.5 < engine.probe_duration(c["path"]) < 8.0
+
+
 def test_edit_clip_rerenders_with_new_range_and_name(done_job):
     client, jid = done_job
     clip = client.get(f"/jobs/{jid}").json()["clips"][0]
-    r = client.patch(f"/clips/{clip['id']}", json={"start": 2, "end": 9, "title": "New hook"})
+    r = client.patch(f"/clips/{clip['id']}", json={"start": 2, "end": 9, "title": "New hook", "render": True})
     assert r.status_code == 200 and r.json()["status"] == "rendering"
     c = _wait(lambda: next((c for c in client.get(f"/jobs/{jid}").json()["clips"] if c["status"] == "ready"), None))
     assert c["path"].endswith("01_New_hook.mp4")
@@ -84,3 +100,40 @@ def test_source_and_transcript(done_job):
     assert r.status_code == 206 and len(r.content) == 100
     t = client.get(f"/jobs/{jid}/transcript").json()
     assert t[0]["text"].startswith("Nobody") and "words" not in t[0]
+
+
+def test_campaign_clip_list_and_thumbnail(done_job):
+    client, jid = done_job
+    clips = client.get("/clips").json()  # projects without a campaign
+    assert [c["job_id"] for c in clips] == [jid] and clips[0]["job_title"]
+    r = client.get(f"/clips/{clips[0]['id']}/thumb")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    cid = client.post("/campaigns", json={"name": "C"}).json()["id"]
+    assert client.get(f"/clips?campaign_id={cid}").json() == []
+    client.patch(f"/jobs/{jid}", json={"campaign_id": cid})
+    assert len(client.get(f"/clips?campaign_id={cid}").json()) == 1
+    assert client.get("/clips").json() == []
+
+
+def test_export_selected_clips_only(done_job):
+    client, jid = done_job
+    cid = client.get(f"/jobs/{jid}").json()["clips"][0]["id"]  # ready, not approved
+    out = client.post("/export", json={"clip_ids": [cid], "write_posts": False}).json()
+    assert out["count"] == 1
+
+
+def test_ai_hook_titles_and_caption_cleanup(done_job, monkeypatch):
+    client, jid = done_job
+    cid = client.get(f"/jobs/{jid}").json()["clips"][0]["id"]
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete",
+                        lambda p, s: '["Nobody tells you this", "I lost it all", "Money secret?", "extra"]')
+    assert client.post(f"/clips/{cid}/suggest-titles").json()["titles"] == [
+        "Nobody tells you this", "I lost it all", "Money secret?"]
+    lines = [{"s": 0.5, "e": 2, "text": "nobody tell you"}, {"s": 2, "e": 4, "text": "this about mony"}]
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete",
+                        lambda p, s: '["Nobody tells you", "this about money."]')
+    out = client.post(f"/clips/{cid}/clean-captions", json={"captions": lines}).json()["captions"]
+    assert [l["text"] for l in out] == ["Nobody tells you", "this about money."] and out[1]["s"] == 2
+    # wrong line count from the AI is refused, nothing changes
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s: '["just one"]')
+    assert client.post(f"/clips/{cid}/clean-captions", json={"captions": lines}).status_code == 409
