@@ -3,6 +3,7 @@ import { AlertTriangle, Clapperboard, Loader2, RefreshCw, Settings as SettingsIc
 import { ProviderStatus, Settings, useBackend } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Toaster } from '@/lib/toast'
 import { UploadView } from '@/views/UploadView'
 import { SettingsView } from '@/views/SettingsView'
 import { MediaView } from '@/views/MediaView'
@@ -29,51 +30,43 @@ export default function App() {
 
   const toReview = jobs.reduce((n, j) => n + (j.clip_counts?.ready ?? 0), 0)
 
+  const aiReady = providers.some((p) => p.available)
   return (
     <div className="flex h-full">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-line bg-panel">
-        <div className="flex items-center gap-2.5 px-5 py-5">
-          <div className="grid h-8 w-8 place-items-center rounded-lg bg-accent"><Sparkles size={16} className="text-accent-ink" /></div>
-          <div>
-            <div className="text-sm font-semibold">Clip Studio</div>
-            <div className="text-[11px] text-muted">free clipping, on your PC</div>
-          </div>
-        </div>
-        <nav className="flex-1 space-y-1 px-3">
+      <aside className="flex w-16 shrink-0 flex-col items-center border-r border-line bg-panel py-3">
+        <div className="mb-4 grid h-9 w-9 place-items-center rounded-xl bg-accent" title="Clip Studio"><Sparkles size={17} className="text-accent-ink" /></div>
+        <nav className="flex flex-1 flex-col items-center gap-1.5">
           {NAV.map((n) => (
-            <button
-              key={n.id}
-              disabled={n.soon}
-              onClick={() => setView(n.id)}
-              className={cn(
-                'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors cursor-pointer disabled:cursor-default',
-                view === n.id ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink hover:bg-panel-2/60',
-                n.soon && 'opacity-50 hover:bg-transparent hover:text-muted'
+            <button key={n.id} onClick={() => setView(n.id)} title={n.label}
+              className={cn('group relative flex w-12 flex-col items-center gap-1 rounded-xl py-2 text-[10px] transition-colors cursor-pointer',
+                view === n.id ? 'bg-panel-2 text-ink' : 'text-muted hover:bg-panel-2/60 hover:text-ink')}>
+              <n.icon size={19} className={view === n.id ? 'text-accent' : ''} />
+              {n.label}
+              {n.id === 'media' && toReview > 0 && (
+                <span className="absolute right-1 top-1 min-w-4 rounded-full bg-accent px-1 text-center text-[9px] font-bold leading-4 text-accent-ink">{toReview > 99 ? '99+' : toReview}</span>
               )}
-            >
-              <n.icon size={16} />
-              <span className="flex-1 text-left">{n.label}</span>
-              {n.id === 'media' && toReview > 0 && <span className="rounded bg-accent/20 px-1.5 text-[11px] text-accent">{toReview}</span>}
-              {n.soon && <span className="text-[10px] uppercase tracking-wide">soon</span>}
             </button>
           ))}
         </nav>
-        <div className="space-y-2 border-t border-line px-5 py-4 text-xs">
-          <div className="text-[11px] uppercase tracking-wide text-muted">AI pickers</div>
-          {providers.map((p) => (
-            <div key={p.name} className="flex items-center gap-2" title={p.detail}>
-              <span className={cn('h-2 w-2 rounded-full', p.available ? 'bg-good' : 'bg-warn')} />
-              <span className="capitalize">{p.name}</span>
-              <span className="truncate text-muted">{p.available ? 'ready' : 'not set up'}</span>
-            </div>
-          ))}
-          {!providers.length && <div className="text-muted">connecting…</div>}
+        <div className="group relative mb-1">
+          <span className={cn('block h-2.5 w-2.5 rounded-full', !providers.length ? 'bg-muted' : aiReady ? 'bg-good' : 'bg-warn')} />
+          <div className="pointer-events-none absolute bottom-0 left-6 z-50 hidden w-56 space-y-1.5 rounded-lg border border-line bg-panel p-3 text-xs shadow-xl group-hover:block">
+            <div className="text-[10px] uppercase tracking-wide text-muted">AI pickers</div>
+            {providers.map((p) => (
+              <div key={p.name} className="flex items-center gap-2">
+                <span className={cn('h-2 w-2 rounded-full', p.available ? 'bg-good' : 'bg-warn')} />
+                <span className="capitalize">{p.name}</span>
+                <span className="truncate text-muted">{p.available ? 'ready' : 'not set up'}</span>
+              </div>
+            ))}
+            {!providers.length && <div className="text-muted">connecting…</div>}
+          </div>
         </div>
       </aside>
 
-      <main className="flex-1 overflow-y-auto">
-        <div className={cn('mx-auto px-8 py-8', view === 'media' ? 'max-w-7xl' : 'max-w-5xl')}>
-          <h1 className="mb-6 text-xl font-semibold">{NAV.find((n) => n.id === view)?.label}</h1>
+      <main className="min-w-0 flex-1 overflow-y-auto">
+        <div className={cn('mx-auto px-6 py-5', view === 'media' ? 'max-w-[1600px]' : 'max-w-5xl')}>
+          {view !== 'media' && <h1 className="mb-5 text-lg font-semibold">{NAV.find((n) => n.id === view)?.label}</h1>}
           {error ? (
             <div className="rounded-xl border border-bad/40 bg-bad/10 p-5 text-sm">
               <div className="mb-2 flex items-center gap-2 font-medium text-bad"><AlertTriangle size={16} /> Backend not running</div>
@@ -96,6 +89,7 @@ export default function App() {
           ) : null}
         </div>
       </main>
+      <Toaster />
     </div>
   )
 }
