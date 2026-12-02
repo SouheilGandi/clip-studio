@@ -140,7 +140,9 @@ export class Api {
   addCampaign = (name: string) => this.req<Campaign>('/campaigns', { method: 'POST', body: JSON.stringify({ name }) })
   editCampaign = (id: number, patch: { name?: string; rules_text?: string; rules?: CampaignRules }) =>
     this.req<Campaign>(`/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
-  deleteCampaign = (id: number) => this.req(`/campaigns/${id}`, { method: 'DELETE' })
+  deleteCampaign = (id: number, withProjects = true) =>
+    this.req<{ ok: boolean; projects_deleted: number; bytes_freed: number }>(
+      `/campaigns/${id}?with_projects=${withProjects}`, { method: 'DELETE' })
   readRules = (id: number, text: string, pdfPath = '') =>
     this.req<{ rules_text: string; rules: CampaignRules }>(`/campaigns/${id}/read-rules`,
       { method: 'POST', body: JSON.stringify({ text, pdf_path: pdfPath }) })
