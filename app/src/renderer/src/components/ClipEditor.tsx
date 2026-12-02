@@ -222,6 +222,12 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
               onChange={(n) => onOverlays?.(overlays.map((x, j) => (j === i ? n : x)))} />
           )
         })}
+        {style.progress && style.progress !== 'none' && (
+          <div className="pointer-events-none absolute left-0" style={{
+            [style.progress === 'top' ? 'top' : 'bottom']: 0, height: Math.max(2, style.progress_height * k),
+            width: `${Math.min(100, Math.max(0, ((t - s0) / (s1 - s0)) * 100))}%`, background: style.progress_color
+          }} />
+        )}
         {!playing && !onOverlays && (
           <button onClick={toggle} className="absolute inset-0 grid place-items-center bg-black/10 cursor-pointer">
             <span className="grid h-11 w-11 place-items-center rounded-full bg-black/60"><Play size={18} className="text-white" /></span>
@@ -341,6 +347,25 @@ export function StylePanel({ style, onChange, presets, fonts }: {
           <Color label="Text" value={style.title_color} onChange={(v) => set('title_color', v)} />
           <Color label="Background" value={style.title_bg} onChange={(v) => set('title_bg', v)} />
         </div>
+      </div>
+
+      <div className="space-y-3 rounded-lg border border-line p-3">
+        <div className="text-xs font-semibold">Progress bar</div>
+        <div className="flex gap-1.5">
+          {(['none', 'top', 'bottom'] as const).map((p) => (
+            <button key={p} onClick={() => set('progress', p)}
+              className={cn('flex-1 rounded-md border px-2 py-1.5 text-xs capitalize cursor-pointer',
+                (style.progress ?? 'none') === p ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')}>
+              {p === 'none' ? 'Off' : p}
+            </button>
+          ))}
+        </div>
+        {style.progress && style.progress !== 'none' && (
+          <div className="grid grid-cols-2 items-end gap-3">
+            <Slider label="Thickness" value={style.progress_height} min={4} max={40} onChange={(v) => set('progress_height', v)} suffix="px" />
+            <Color label="Colour" value={style.progress_color} onChange={(v) => set('progress_color', v)} />
+          </div>
+        )}
       </div>
     </div>
   )
@@ -498,6 +523,35 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange 
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i
 
+const EMOJIS = ['🔥', '😂', '🤯', '😱', '💀', '😭', '👀', '💯', '🚀', '💰', '💸', '🤑', '❤️', '👏', '🙌', '👍',
+  '😎', '🤔', '😳', '🥶', '⚡', '✅', '❌', '⚠️', '🎯', '🏆', '📈', '📉', '🧠', '💪', '🎉', '⏰', '👉', '👇', '⭐', '💥']
+
+/** Draws an emoji with the system's colour emoji font into a PNG, so the render can burn it in like any image. */
+function emojiPng(emoji: string): string {
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const ctx = c.getContext('2d')!
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = '210px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif'
+  ctx.fillText(emoji, 128, 140)
+  return c.toDataURL('image/png')
+}
+
+function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="text-xs font-semibold">Emoji stickers</div>
+      <div className="grid grid-cols-9 gap-1">
+        {EMOJIS.map((e) => (
+          <button key={e} onClick={() => onPick(e)} title="Add to the clip"
+            className="grid aspect-square place-items-center rounded-md text-xl hover:bg-panel-2 cursor-pointer">{e}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function ImagesPanel({ api, overlays, onChange, selected, onSelect, clipLength }: {
   api: Api; overlays: Overlay[]; onChange: (o: Overlay[]) => void; selected: number | null; onSelect: (i: number | null) => void; clipLength: number
 }) {
@@ -532,6 +586,14 @@ export function ImagesPanel({ api, overlays, onChange, selected, onSelect, clipL
         const paths = Array.from(e.dataTransfer.files).filter((f) => IMAGE_EXT.test(f.name)).map((f) => window.desktop.pathForFile(f))
         if (paths.length) add(paths); else setErr('Drop PNG, JPG or WEBP images')
       }}>
+      <EmojiPicker onPick={async (emoji) => {
+        setErr(null); setBusy(true)
+        try {
+          const { file } = await api.addAssetData(emojiPng(emoji))
+          onChange([...overlays, { file, x: 0.5, y: 0.4, w: 0.18, opacity: 1, s: null, e: null }])
+          onSelect(overlays.length)
+        } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+      }} />
       <div className="flex items-center gap-2">
         <Button size="sm" disabled={busy} onClick={async () => add(await window.desktop.pickFiles('image'))}>
           {busy ? <Loader2 size={13} className="animate-spin" /> : <ImagePlus size={13} />} Add image
