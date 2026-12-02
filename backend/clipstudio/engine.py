@@ -189,7 +189,9 @@ def probe_duration(path) -> float:
 # ----------------------------------------------------------------- RENDER
 @dataclass
 class RenderOptions:
-    mode: str = "face"            # face (follow the speaker) | center | blur (fit) | split (streamer cam on top)
+    # auto (picks per shot) | face (follow the speaker) | center | blur (fit) | split (cam on top)
+    # | duo (two speakers stacked) | pip (gameplay + webcam bubble) | action (follows the action)
+    mode: str = "auto"
     font: str = "Arial Black" if os.name == "nt" else "DejaVu Sans"
     font_size: int = 86
     words: int = 3                # max words per caption line
@@ -213,7 +215,10 @@ class RenderOptions:
     subject: Optional[dict] = None  # face mode: {t, x, y} the person the user clicked to follow
     bg: str = "blur"              # blur mode background: blur | color | black
     bg_color: str = "#101014"
-    seam: bool = True             # split mode: captions sit on the line between the panels
+    seam: bool = True             # split / duo: captions sit on the line between the panels
+    shots: dict = field(default_factory=dict)  # per shot id (reframe.shots): {mode?, frame?} set by the user
+    pip: dict = field(default_factory=dict)    # pip mode: {shape: rounded|circle, pos: tl|tr|bl|br, size: 0.2-0.6}
+    upscale: bool = False         # AI upscale (Real-ESRGAN) for sources under 1100 px tall
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "RenderOptions":
@@ -222,7 +227,10 @@ class RenderOptions:
         return cls(**known)
 
 
-LAYOUT_MODES = ("face", "center", "blur", "split")
+LAYOUT_MODES = ("auto", "face", "center", "blur", "split", "duo", "pip", "action")
+SHOT_MODES = LAYOUT_MODES[1:]
+PIP_SHAPES = ("rounded", "circle")
+PIP_POS = ("tl", "tr", "bl", "br")
 BG_MODES = ("blur", "color", "black")
 
 
@@ -244,16 +252,37 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
         out["seam"] = bool(d["seam"])
     if d.get("split") is not None:
         out["split"] = _unit(d["split"], 0.2, 0.7)
+    if isinstance(d.get("pip"), dict):
+        pp = d["pip"]
+        out["pip"] = {"shape": pp.get("shape") if pp.get("shape") in PIP_SHAPES else "rounded",
+                      "pos": pp.get("pos") if pp.get("pos") in PIP_POS else "tr",
+                      "size": _unit(pp.get("size") or 0.38, 0.2, 0.6)}
+    if d.get("upscale") is not None:
+        out["upscale"] = bool(d["upscale"])
     if not per_clip:
         return out
+    def frame(f):
+        return {"x": None if f.get("x") is None else _unit(f["x"]),
+                "y": None if f.get("y") is None else _unit(f["y"]),
+                "zoom": _unit(f.get("zoom") or 1, 0.5, 4)}
     try:
+        if isinstance(d.get("shots"), dict):
+            shots = {}
+            for k, v in list(d["shots"].items())[:200]:
+                if not isinstance(v, dict) or not re.fullmatch(r"\d+(\.\d+)?", str(k)):
+                    continue
+                o = {}
+                if v.get("mode") in SHOT_MODES:
+                    o["mode"] = v["mode"]
+                if isinstance(v.get("frame"), dict):
+                    o["frame"] = frame(v["frame"])
+                if o:
+                    shots[str(k)] = o
+            out["shots"] = shots
         if isinstance(d.get("cam"), dict):
             out["cam"] = {k: _unit(d["cam"].get(k, 0)) for k in ("x", "y", "w", "h")}
-        f = d.get("frame")
-        if isinstance(f, dict):
-            out["frame"] = {"x": None if f.get("x") is None else _unit(f["x"]),
-                            "y": None if f.get("y") is None else _unit(f["y"]),
-                            "zoom": _unit(f.get("zoom") or 1, 0.5, 4)}
+        if isinstance(d.get("frame"), dict):
+            out["frame"] = frame(d["frame"])
         sub = d.get("subject")
         if isinstance(sub, dict) and sub.get("t") is not None:
             out["subject"] = {"t": round(float(sub["t"]), 2), "x": _unit(sub.get("x", 0.5)), "y": _unit(sub.get("y", 0.5))}
@@ -332,15 +361,30 @@ def fill_window(an: dict, frame: Optional[dict]) -> tuple[int, int, int, int]:
     return int(_clamp(x * W, 0, W - pw)), int(_clamp(y * H, 0, H - ph)), pw, ph
 
 
-def layout_filter(opts: RenderOptions, an: dict, cmd_file: Optional[str] = None) -> str:
-    """filter_complex text that turns input 0 (the cut, same size as the source) into the
-    1080x1920 frame [base]. Black bars are cropped away first in every layout.
-    For face mode `cmd_file` holds the camera moves (crop x/y over time, see camera_commands)."""
+def _px(an: dict, win) -> tuple[int, int, int, int]:
+    """A fractional window (x, y, w, h) in pixels, even sizes, inside the frame."""
+    W, H = an["W"], an["H"]
+    pw, ph = _even(min(W, win[2] * W)), _even(min(H, win[3] * H))
+    return int(_clamp(win[0] * W, 0, W - pw)), int(_clamp(win[1] * H, 0, H - ph)), pw, ph
+
+
+def _follows(spec: dict) -> bool:
+    """Does this shot use a moving camera (sendcmd), rather than a fixed window?"""
+    f = spec.get("frame") or {}
+    return spec["mode"] in ("face", "action") and f.get("x") is None and f.get("y") is None
+
+
+def seg_chain(spec: dict, opts: RenderOptions, an: dict, inp: str, out: str, k: int = 0,
+              cmd_file: Optional[str] = None) -> str:
+    """filter_complex text turning [inp] (the cut, same size as the source) into the 1080x1920
+    frame [out] for one stretch with one layout. Black bars are cropped away in every layout.
+    Labels get the suffix k so several stretches can share a graph."""
     W, H, bars = an["W"], an["H"], an["bars"]
     bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
     bw, bh = _even(min(W - bx, bars["w"] * W)), _even(min(H - by, bars["h"] * H))
-    f = opts.frame or {}
-    if opts.mode == "blur":
+    f = spec.get("frame") or {}
+    mode = spec["mode"]
+    if mode == "blur":
         zoom = _clamp(float(f.get("zoom") or FIT_ZOOM), 0.5, 3.0)
         fw = _even(OUT_W * zoom)
         fh = _even(fw * bh / bw)
@@ -351,22 +395,21 @@ def layout_filter(opts: RenderOptions, an: dict, cmd_file: Optional[str] = None)
         oy = int(_clamp(float(f["y"]) if f.get("y") is not None else 0.5, 0, 1) * OUT_H - vh / 2)
         oy = int(_clamp(oy, 0, OUT_H - vh))
         if opts.bg == "blur":
-            bg = (f"[b0]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,"
-                  f"scale={OUT_W}:{OUT_H}:flags=bicubic,eq=brightness=-0.1:saturation=1.15,setsar=1[bg]")
+            bg = (f"[b{k}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,"
+                  f"scale={OUT_W}:{OUT_H}:flags=bicubic,eq=brightness=-0.1:saturation=1.15,setsar=1[bg{k}]")
         else:
             color = "0x" + (opts.bg_color.lstrip("#") if opts.bg == "color" else "000000")
-            bg = f"[b0]scale={OUT_W}:{OUT_H},setsar=1,drawbox=c={color}:t=fill[bg]"
-        return (f"[0:v]crop={bw}:{bh}:{bx}:{by},split=2[b0][f0];{bg};"
-                f"[f0]scale={fw}:{fh}:flags=lanczos,crop={vw}:{vh}:{cx}:{cy}{_sharpen(OUT_H * bw / fw)},setsar=1[fg];"
-                f"[bg][fg]overlay=(W-w)/2:{oy}[base]")
-    if opts.mode == "split" and opts.cam:
+            bg = f"[b{k}]scale={OUT_W}:{OUT_H},setsar=1,drawbox=c={color}:t=fill[bg{k}]"
+        return (f"[{inp}]crop={bw}:{bh}:{bx}:{by},split=2[b{k}][f{k}];{bg};"
+                f"[f{k}]scale={fw}:{fh}:flags=lanczos,crop={vw}:{vh}:{cx}:{cy}{_sharpen(OUT_H * bw / fw)},setsar=1[fg{k}];"
+                f"[bg{k}][fg{k}]overlay=(W-w)/2:{oy}[{out}]")
+    if mode == "split" and opts.cam:
         cam = opts.cam
         cam_h = int(OUT_H * _clamp(opts.split, 0.2, 0.7)) // 2 * 2
         game_h = OUT_H - cam_h
-        cxp, cyp = (_clamp(float(cam[k]), 0.0, 0.98) for k in ("x", "y"))
-        cwp, chp = (_clamp(float(cam[k]), 0.02, 1.0) for k in ("w", "h"))
+        cxp, cyp = (_clamp(float(cam[q]), 0.0, 0.98) for q in ("x", "y"))
+        cwp, chp = (_clamp(float(cam[q]), 0.02, 1.0) for q in ("w", "h"))
         cw, ch = _even(min(cwp, 1 - cxp) * W), _even(min(chp, 1 - cyp) * H)
-        # the gameplay window: the bottom panel's shape, inside the bars, moved / zoomed by the frame
         ar = OUT_W / game_h
         gw = min(bw, bh * ar) / _clamp(float(f.get("zoom") or 1.0), 1.0, 4.0)
         gh = gw / ar
@@ -374,27 +417,124 @@ def layout_filter(opts: RenderOptions, an: dict, cmd_file: Optional[str] = None)
         gcy = float(f["y"]) * H if f.get("y") is not None else by + bh / 2
         gx = int(_clamp(gcx - gw / 2, bx, bx + bw - gw))
         gy = int(_clamp(gcy - gh / 2, by, by + bh - gh))
-        return (f"[0:v]split=2[c0][g0];"
-                f"[c0]crop={cw}:{ch}:{int(cxp * W)}:{int(cyp * H)},"
+        return (f"[{inp}]split=2[c{k}][g{k}];"
+                f"[c{k}]crop={cw}:{ch}:{int(cxp * W)}:{int(cyp * H)},"
                 f"scale={OUT_W}:{cam_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={OUT_W}:{cam_h}"
-                f"{_sharpen(ch * OUT_H / cam_h)},setsar=1[cam];"
-                f"[g0]crop={_even(gw)}:{_even(gh)}:{gx}:{gy},scale={OUT_W}:{game_h}:flags=lanczos"
-                f"{_sharpen(gh * OUT_H / game_h)},setsar=1[game];[cam][game]vstack=2[base]")
-    if opts.mode == "face" and cmd_file and not opts.frame:
-        cw, ch = reframe.crop_size(an)
+                f"{_sharpen(ch * OUT_H / cam_h)},setsar=1[cam{k}];"
+                f"[g{k}]crop={_even(gw)}:{_even(gh)}:{gx}:{gy},scale={OUT_W}:{game_h}:flags=lanczos"
+                f"{_sharpen(gh * OUT_H / game_h)},setsar=1[game{k}];[cam{k}][game{k}]vstack=2[{out}]")
+    if mode == "duo" and spec.get("duo"):
+        parts = [f"[{inp}]split=2[d{k}a][d{k}b]"]
+        for j, win in zip("ab", spec["duo"]):
+            x, y, pw, ph = _px(an, win)
+            parts.append(f"[d{k}{j}]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H // 2}:flags=lanczos"
+                         f"{_sharpen(ph * 2)},setsar=1[p{k}{j}]")
+        parts.append(f"[p{k}a][p{k}b]vstack=2[{out}]")
+        return ";".join(parts)
+    if mode == "pip" and opts.cam:
+        x, y, pw, ph = fill_window(an, f)
+        pp = {"shape": "rounded", "pos": "tr", "size": 0.38, **(opts.pip or {})}
+        cam = opts.cam
+        cxp, cyp = _clamp(float(cam["x"]), 0, 0.98), _clamp(float(cam["y"]), 0, 0.98)
+        cw, ch = min(float(cam["w"]), 1 - cxp) * W, min(float(cam["h"]), 1 - cyp) * H
+        bw_ = _even(OUT_W * _clamp(float(pp["size"]), 0.2, 0.6))
+        if pp["shape"] == "circle":
+            side = min(cw, ch)
+            ccx, ccy = cxp * W + (cw - side) / 2, cyp * H + (ch - side) / 2
+            cw = ch = side
+            bh_ = bw_
+            alpha = "if(lte(hypot(X-W/2\\,Y-H/2)\\,W/2-2)\\,255\\,0)"
+        else:
+            ccx, ccy = cxp * W, cyp * H
+            bh_ = _even(bw_ * ch / cw)
+            r = int(bw_ * 0.08)
+            alpha = (f"if(gt(abs(X-W/2)\\,W/2-{r})*gt(abs(Y-H/2)\\,H/2-{r})*"
+                     f"gt(hypot(abs(X-W/2)-(W/2-{r})\\,abs(Y-H/2)-(H/2-{r}))\\,{r})\\,0\\,255)")
+        m = 44
+        ox = m if pp["pos"] in ("tl", "bl") else OUT_W - bw_ - m
+        oy = 200 if pp["pos"] in ("tl", "tr") else OUT_H - bh_ - 420
+        return (f"[{inp}]split=2[m{k}][w{k}];"
+                f"[m{k}]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[main{k}];"
+                f"[w{k}]crop={_even(cw)}:{_even(ch)}:{int(ccx)}:{int(ccy)},scale={bw_}:{bh_}:flags=lanczos,"
+                f"format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='{alpha}',setsar=1[bub{k}];"
+                f"[main{k}][bub{k}]overlay={ox}:{oy}:format=auto,format=yuv420p[{out}]")
+    if _follows(spec) and cmd_file:
+        cw, ch = reframe.crop_size(an, _clamp(float(f.get("zoom") or 1.0), 1.0, 4.0))
         pw, ph = _even(cw * W), _even(ch * H)
-        return (f"[0:v]sendcmd=f={cmd_file},crop@cam=w={pw}:h={ph}:x=0:y={int(bars['y'] * H)},"
-                f"scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[base]")
-    x, y, pw, ph = fill_window(an, opts.frame)
-    return f"[0:v]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[base]"
+        return (f"[{inp}]sendcmd=f={cmd_file},crop@cam{k}=w={pw}:h={ph}:x=0:y={int(bars['y'] * H)},"
+                f"scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[{out}]")
+    x, y, pw, ph = fill_window(an, f)
+    return f"[{inp}]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[{out}]"
+
+
+def layout_filter(opts: RenderOptions, an: dict, cmd_file: Optional[str] = None) -> str:
+    """One layout for the whole clip (kept for callers that don't plan shots)."""
+    spec = {"mode": "face" if opts.mode == "auto" else opts.mode, "frame": opts.frame}
+    return seg_chain(spec, opts, an, "0:v", "base", 0, cmd_file)
+
+
+def plan_shots(opts: RenderOptions, an: dict, s: float, e: float) -> list[dict]:
+    """The layout of every shot in [s, e] (source seconds): [{id, a, b, mode, frame, duo}].
+    Auto picks per shot; the user's per-shot choices win; layouts that can't work fall back to
+    face follow (split / pip with no webcam, duo without two people)."""
+    shots = reframe.shots(an) if an.get("n") else [{"id": "0", "a": s, "b": e}]
+    has_cam = bool(opts.cam)
+    out = []
+    for i, sh in enumerate(shots):
+        a = s if i == 0 else max(sh["a"], s)
+        b = e if i == len(shots) - 1 else min(sh["b"], e)
+        if b - a <= 0.01:
+            continue
+        ov = (opts.shots or {}).get(sh["id"]) or {}
+        mode = ov.get("mode") or opts.mode
+        if mode == "auto":
+            mode = reframe.auto_mode(an, sh["a"], sh["b"], opts.cam) if an.get("n") else ("split" if has_cam else "face")
+        if mode in ("split", "pip") and not has_cam:
+            mode = "face"
+        duo = reframe.duo_windows(an, sh["a"], sh["b"]) if mode == "duo" and an.get("n") else None
+        if mode == "duo" and not duo:
+            mode = "face"
+        if ov.get("frame") is not None:
+            frame = ov["frame"]
+        elif opts.mode != "auto" and mode not in ("duo",):
+            frame = opts.frame
+        else:
+            frame = None
+        out.append({"id": sh["id"], "a": a, "b": b, "mode": mode, "frame": frame, "duo": duo})
+    return out
+
+
+def _out_segments(plan: list[dict], s: float, keeps: Optional[list[tuple[float, float]]]) -> list[dict]:
+    """Shots moved onto the output timeline (after clean-up cuts), neighbours with the same
+    layout merged: [{oa, ob, spans: [(src a, src b)], spec}]."""
+    spans_keep = keeps or [(plan[0]["a"], plan[-1]["b"])] if plan else []
+    pieces = []
+    off = 0.0
+    for ka, kb in spans_keep:
+        for sp in plan:
+            a, b = max(sp["a"], ka), min(sp["b"], kb)
+            if b - a > 0.005:
+                pieces.append({"oa": off + a - ka, "ob": off + b - ka, "spans": [(a, b)], "spec": sp})
+        off += kb - ka
+    merged: list[dict] = []
+    key = lambda sp: (sp["mode"], json.dumps(sp["frame"], sort_keys=True), json.dumps(sp["duo"]))  # noqa: E731
+    for p in pieces:
+        if merged and key(merged[-1]["spec"]) == key(p["spec"]) and abs(merged[-1]["ob"] - p["oa"]) < 0.01:
+            merged[-1]["ob"] = p["ob"]
+            merged[-1]["spans"] += p["spans"]
+        else:
+            merged.append(p)
+    return merged
 
 
 def camera_commands(an: dict, path: list, s: float, dur: float, fps: float,
-                    keeps: Optional[list[tuple[float, float]]] = None) -> str:
-    """sendcmd text moving the face-follow window, one line per output frame where it moves.
-    `s` is where the cut starts in the source; `keeps` the parts left after clean-up cuts."""
+                    keeps: Optional[list[tuple[float, float]]] = None, zoom: float = 1.0,
+                    target: str = "crop@cam0") -> str:
+    """sendcmd text moving the follow window, one line per output frame where it moves.
+    The output starts at `s` in the source; `keeps` are the source parts left after clean-up
+    cuts (output time runs through them back to back)."""
     W, H = an["W"], an["H"]
-    cw, ch = reframe.crop_size(an)
+    cw, ch = reframe.crop_size(an, zoom)
     pw, ph = _even(cw * W), _even(ch * H)
     spans = keeps or [(s, s + dur)]
     lines, last, out_t = [], None, 0.0
@@ -402,15 +542,74 @@ def camera_commands(an: dict, path: list, s: float, dur: float, fps: float,
     for a, b in spans:
         t = a
         while t < b:
-            x, y, _, _ = reframe.window_at(an, path, t)
+            x, y, _, _ = reframe.window_at(an, path, t, zoom)
             px = int(_clamp(x * W, 0, W - pw)) // 2 * 2
             py = int(_clamp(y * H, 0, H - ph)) // 2 * 2
             if (px, py) != last:
-                lines.append(f"{out_t:.4f} crop@cam x {px}, crop@cam y {py};")
+                lines.append(f"{out_t:.4f} {target} x {px}, {target} y {py};")
                 last = (px, py)
             t += step
             out_t += step
     return "\n".join(lines) + "\n"
+
+
+UPSCALER_RELEASE = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
+UPSCALER_ZIP = "realesrgan-ncnn-vulkan-20220424-" + ("windows.zip" if os.name == "nt" else "ubuntu.zip")
+UPSCALE_MAX_H = 1100  # only sources smaller than this get upscaled
+
+
+def upscaler_exe(folder: Path, download_ok: bool = True) -> Optional[Path]:
+    """The Real-ESRGAN (ncnn/Vulkan, free) program, downloaded once into `folder` (~45 MB)."""
+    name = "realesrgan-ncnn-vulkan" + (".exe" if os.name == "nt" else "")
+    found = next(folder.rglob(name), None) if folder.exists() else None
+    if found or not download_ok:
+        return found
+    import urllib.request
+    import zipfile
+    folder.mkdir(parents=True, exist_ok=True)
+    z = folder / UPSCALER_ZIP
+    urllib.request.urlretrieve(UPSCALER_RELEASE + UPSCALER_ZIP, z)
+    with zipfile.ZipFile(z) as zf:
+        zf.extractall(folder)
+    z.unlink(missing_ok=True)
+    found = next(folder.rglob(name), None)
+    if found and os.name != "nt":
+        found.chmod(0o755)
+    return found
+
+
+def upscale_video(video: Path, folder: Path, cancel: Callable[[], bool] = lambda: False) -> bool:
+    """Double the resolution of `video` in place with Real-ESRGAN on the GPU (slow: a minute or
+    more per clip). Only for small sources. Returns False, leaving the video as it was, when
+    it doesn't apply or fails (no Vulkan GPU, download blocked...)."""
+    _w, h = reframe.probe_size(video)
+    if h >= UPSCALE_MAX_H:
+        return False
+    work = video.parent / f"{video.stem}_up"
+    try:
+        exe = upscaler_exe(folder)
+        if not exe:
+            return False
+        src_dir, dst_dir = work / "in", work / "out"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        fps = probe_fps(video)
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-qscale:v", "2", src_dir / "%08d.jpg"], cancel)
+        _run([exe, "-i", src_dir, "-o", dst_dir, "-n", "realesr-animevideov3", "-s", "2", "-f", "jpg"], cancel,
+             cwd=exe.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        up = video.parent / f"{video.stem}_upscaled.mp4"
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{fps:.3f}", "-i", dst_dir / "%08d.jpg",
+              "-i", video, "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12",
+              "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", up], cancel)
+        up.replace(video)
+        return True
+    except Cancelled:
+        raise
+    except Exception as e:  # never lose the clip over the optional upscale
+        print(f"upscale skipped: {e}", file=sys.stderr)
+        return False
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 _NVENC: Optional[bool] = None
@@ -499,12 +698,14 @@ def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: C
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
-                fonts: Optional[Path] = None, analysis: Optional[dict] = None) -> Path:
+                fonts: Optional[Path] = None, analysis: Optional[dict] = None,
+                upscaler: Optional[Path] = None) -> Path:
     """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
 
     `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
     caption lines (None = automatic), `fonts` a folder of font files for libass, `analysis`
-    the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing."""
+    the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing,
+    `upscaler` the folder for the Real-ESRGAN tool (opts.upscale)."""
     from dataclasses import replace
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
@@ -527,11 +728,15 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         an = analysis
         if an is None or not an.get("n"):
             an = reframe.analyse(src, s, e, cancel)
-        # split screen with no webcam box: the detected one, or follow the face instead
-        if opts.mode == "split" and not opts.cam:
-            opts = replace(opts, cam=an.get("cam")) if an.get("cam") else replace(opts, mode="face", frame=None)
-        if opts.mode == "split" and opts.seam:
-            style = {**style, "position": round(_clamp(opts.split, 0.2, 0.7) * 100, 1)}
+        # webcam layouts with no box: the detected one (else those shots follow the face)
+        if not opts.cam and an.get("cam") and an.get("cam_kind") == "cam":
+            opts = replace(opts, cam=an["cam"])
+        plan = plan_shots(opts, an, s, e)
+        # captions on the seam when most of the clip has two panels
+        two = sum(p["b"] - p["a"] for p in plan if p["mode"] in ("split", "duo"))
+        if opts.seam and two > (e - s) / 2:
+            duo = sum(p["b"] - p["a"] for p in plan if p["mode"] == "duo") > two / 2
+            style = {**style, "position": 50.0 if duo else round(_clamp(opts.split, 0.2, 0.7) * 100, 1)}
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
         words = [w for seg in segs for w in seg.get("words", [])]
@@ -547,13 +752,39 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             dur = e - s
         (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
                                     encoding="utf-8")
-        cmd_file = None
-        if opts.mode == "face" and not opts.frame:
-            if cancel():
-                raise Cancelled()
-            path = reframe.camera_path(an, opts.subject)["path"] if an.get("n") else []
-            (out / cmd_name).write_text(camera_commands(an, path, s, dur, probe_fps(tmp), keeps), encoding="utf-8")
-            cmd_file = cmd_name
+        if opts.upscale and upscaler is not None:
+            if upscale_video(tmp, upscaler, cancel):  # the picture is now twice as big: same fractions, more pixels
+                an = {**an, "W": an["W"] * 2, "H": an["H"] * 2}
+        # one chain per stretch of the same layout, joined back together
+        segments = _out_segments(plan, s, keeps)
+        fps = probe_fps(tmp)
+        paths: dict = {}
+        chains = []
+        n = len(segments)
+        for k, sg in enumerate(segments):
+            spec = sg["spec"]
+            cmd_file = None
+            if _follows(spec):
+                if cancel():
+                    raise Cancelled()
+                kind = spec["mode"]
+                if kind not in paths:
+                    paths[kind] = (reframe.camera_path(an, opts.subject, ignore_faces=kind == "action")["path"]
+                                   if an.get("n") else [])
+                zoom = _clamp(float((spec.get("frame") or {}).get("zoom") or 1.0), 1.0, 4.0)
+                cmd_file = f"{cmd_name[:-4]}{k}.txt"
+                (out / cmd_file).write_text(camera_commands(an, paths[kind], 0, 0, fps, sg["spans"], zoom,
+                                                            f"crop@cam{k}"), encoding="utf-8")
+            inp = "0:v" if n == 1 else f"i{k}"
+            chains.append(seg_chain(spec, opts, an, inp, "base" if n == 1 else f"l{k}", k, cmd_file))
+        if n > 1:
+            split = f"[0:v]split={n}" + "".join(f"[s{k}]" for k in range(n))
+            trims = [f"[s{k}]trim=start={sg['oa']:.4f}:end={sg['ob']:.4f},setpts=PTS-STARTPTS[i{k}]"
+                     for k, sg in enumerate(segments)]
+            join = "".join(f"[l{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=0[base]"
+            layout = ";".join([split, *trims, *chains, join])
+        else:
+            layout = chains[0]
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title)) else "null"
         final = out_path.name
@@ -561,7 +792,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
         chain, top = image_chain("base", specs, 1)
         pchain, top = progress_chain(top, style, dur)
-        graph = layout_filter(opts, an, cmd_file) + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
+        graph = layout + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
                "-map", "[v]", "-map", "0:a?", "-shortest"]
         try:
@@ -573,7 +804,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
-        (out / cmd_name).unlink(missing_ok=True)
+        for f in out.glob(f"{cmd_name[:-4]}*.txt"):
+            f.unlink(missing_ok=True)
     return out_path
 
 

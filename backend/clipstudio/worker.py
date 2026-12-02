@@ -37,6 +37,7 @@ class JobQueue:
         self.db = db
         self.fonts = styles.fonts_dir(home) if home else None
         self.assets = (home / "assets") if home else Path("assets")
+        self.tools = (home / "tools" / "realesrgan") if home else None
         self.settings = settings
         self.hub = hub
         self.gpu_lock = threading.Lock()
@@ -350,13 +351,14 @@ class JobQueue:
     def _clip_render_opts(self, c: dict, base: engine.RenderOptions, an: dict | None = None) -> engine.RenderOptions:
         from dataclasses import replace
         lay = c.get("layout") or {}
-        fields: dict = {"frame": lay.get("frame"), "subject": lay.get("subject")}
+        fields: dict = {"frame": lay.get("frame"), "subject": lay.get("subject"), "shots": lay.get("shots") or {}}
         if lay.get("mode") in engine.LAYOUT_MODES:
             fields["mode"] = lay["mode"]
-        for k in ("bg", "bg_color", "seam"):
+        for k in ("bg", "bg_color", "seam", "pip", "upscale"):
             if k in lay:
                 fields[k] = lay[k]
-        if fields.get("mode", base.mode) == "split":
+        modes = {fields.get("mode", base.mode)} | {v.get("mode") for v in fields["shots"].values()}
+        if modes & {"split", "pip", "auto"}:
             job = self.db.job(c["job_id"]) or {}
             fields["cam"], fields["split"], _ = self._cam_for(c, job, an)
             if lay.get("split"):
@@ -380,11 +382,20 @@ class JobQueue:
         c = self.db.clip(cid)
         if not c:
             raise KeyError("clip not found")
-        an = self.framing(c)
+        job = self.db.job(c["job_id"]) or {}
+        an = self.framing(c, job=job)
         path = reframe.camera_path(an, subject)
+        cam, _split, _src = self._cam_for(c, job, an)
+        shots = [{**sh, "auto": reframe.auto_mode(an, sh["a"], sh["b"], cam),
+                  "duo": reframe.duo_windows(an, sh["a"], sh["b"])} for sh in reframe.shots(an)]
         return {"W": an["W"], "H": an["H"], "fps": an["fps"], "a": an["a"], "bars": an["bars"], "cuts": an["cuts"],
-                "cam": an["cam"], "cam_kind": an["cam_kind"], "path": path["path"],
+                "cam": cam, "cam_kind": an["cam_kind"], "path": path["path"],
+                "action_path": reframe.camera_path(an, ignore_faces=True)["path"], "shots": shots,
                 "tracks": [{"id": t["id"], "f": [p[:5] for p in t["f"]]} for t in an["tracks"]]}
+
+    def framing_size(self, job: dict) -> tuple[int, int] | None:
+        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
+        return reframe.probe_size(src) if src else None
 
     def apply_layout_everywhere(self, cid: int) -> int:
         """Make this clip's layout (mode, background, seam, split) the campaign default and
@@ -439,12 +450,16 @@ class JobQueue:
                   "split": lay.get("split") or (saved or {}).get("split") or render.split or 0.4,
                   "frame": lay.get("frame"), "subject": lay.get("subject"),
                   "bg": lay.get("bg") or render.bg, "bg_color": lay.get("bg_color") or render.bg_color,
-                  "seam": lay.get("seam") if lay.get("seam") is not None else render.seam}
+                  "seam": lay.get("seam") if lay.get("seam") is not None else render.seam,
+                  "shots": lay.get("shots") or {}, "pip": {**{"shape": "rounded", "pos": "tr", "size": 0.38},
+                                                         **(render.pip or {}), **(lay.get("pip") or {})},
+                  "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale)}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
         return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")), "words": words,
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
+                "source_height": (self.framing_size(job) or (0, 0))[1],
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
                 "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
                 "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity}
@@ -562,7 +577,7 @@ class JobQueue:
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
                            self._clip_render_opts(c, render_opts, an), cancel,
                            style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts,
-                           analysis=an)
+                           analysis=an, upscaler=self.tools)
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -804,7 +819,8 @@ class JobQueue:
                 self._set(jid, message=f"rendering clip {n} of {len(picks)}")
                 engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
                                    clips_dir / name, self._clip_render_opts(clip, render_opts, an), cancel,
-                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts, analysis=an)
+                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts, analysis=an,
+                                   upscaler=self.tools)
                 self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
             except engine.Cancelled:
                 self.db.update_clip(cid, status="pending")

@@ -94,6 +94,7 @@ def defaults() -> dict:
         "export_dir": "",            # empty = <work_dir>/exports
         "cleanup_days": 7,           # delete source videos this many days after export (0 = never)
         "render": asdict(RenderOptions()),
+        "layouts_v2": True,
     }
 
 
@@ -109,6 +110,11 @@ class Settings:
         if self.path.exists():
             try:
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
+                # layouts v2: Auto became the default; move people still on the old default to it
+                if not saved.get("layouts_v2"):
+                    if (saved.get("render") or {}).get("mode") == "face":
+                        saved["render"]["mode"] = "auto"
+                    saved["layouts_v2"] = True
                 self._merge(saved)
             except (json.JSONDecodeError, OSError):
                 pass

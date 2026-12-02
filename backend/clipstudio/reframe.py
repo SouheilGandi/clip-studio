@@ -17,7 +17,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 SAMPLE_FPS = 10
 ANALYSIS_H = 540
 MODEL = Path(__file__).parent / "models" / "face_detection_yunet_2023mar.onnx"
@@ -197,19 +197,23 @@ def find_cam(frames: list[np.ndarray], dets: list[list[dict]]) -> tuple[Optional
     pts = [(f["x"] + f["w"] / 2, f["y"] + f["h"] / 2, f) for d in dets for f in d]
     if not pts:
         return None, "none"
-    best: list = []
-    for cx, cy, f in pts:
+    groups: list[list] = []
+    for cx, cy, f in sorted(pts, key=lambda p: -p[2]["w"]):
         group = [p for p in pts if abs(p[0] - cx) < f["w"] * 0.6 and abs(p[1] - cy) < f["h"] * 0.6]
-        if len(group) > len(best):
-            best = group
-    if len(best) < max(2, len(frames) * 0.3):
+        if not any(g[0] in group for g in groups):
+            groups.append(group)
+    steady = [g for g in groups if len(g) >= max(2, len(frames) * 0.3)]
+    if not steady:
         return None, "none"
+    # a webcam face is small and stays put; a big face means the camera is the whole picture
+    small = [g for g in steady if float(np.median([p[2]["h"] for p in g])) <= H * 0.28]
+    if not small:
+        return None, "fullcam"
+    best = max(small, key=len)
     fx = float(np.median([p[2]["x"] for p in best]))
     fy = float(np.median([p[2]["y"] for p in best]))
     fw = float(np.median([p[2]["w"] for p in best]))
     fh = float(np.median([p[2]["h"] for p in best]))
-    if fh > H * 0.28:
-        return None, "fullcam"  # the camera is the whole picture: follow the face instead
     pick = frames[:: max(1, len(frames) // 40)]
     static = np.mean(np.stack([cv2.Canny(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), 60, 160) > 0 for f in pick]), axis=0)
 
@@ -247,8 +251,19 @@ def find_cam(frames: list[np.ndarray], dets: list[list[dict]]) -> tuple[Optional
     y1 = bottom if bottom is not None else (H if H - (fy + fh) < 5 * fh else gy0 + gh)
     bw, bh = x1 - x0, y1 - y0
     ok = (bw > fw * 1.2 and bh > fh * 1.2 and 0.45 < bw / max(bh, 1) < 3.2 and bw * bh < W * H * 0.6)
+    sides = sum(v is not None for v in (left, right, top, bottom)) if ok else 0
     if not ok:
         x0, y0, bw, bh = gx0, gy0, gw, gh
+    # a webcam overlay has a visible frame and/or sits over something that keeps changing
+    # (gameplay, a screen); a person in a still room (podcast, vlog) is not a webcam
+    grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.int16) for f in pick]
+    if len(grays) >= 2:
+        diff = np.mean([np.abs(grays[i] - grays[i - 1]) for i in range(1, len(grays))], axis=0)
+        mask = np.ones(diff.shape, bool)
+        mask[int(y0):int(y0 + bh), int(x0):int(x0 + bw)] = False
+        busy = float(diff[mask].mean()) if mask.any() else 0.0
+        if not (sides >= 3 or (sides >= 2 and busy >= 4) or busy >= 8):
+            return None, "none"
     return {"x": round(float(x0) / W, 4), "y": round(float(y0) / H, 4),
             "w": round(float(bw) / W, 4), "h": round(float(bh) / H, 4)}, "cam"
 
@@ -265,6 +280,7 @@ def analyse(src, a: float, b: float, cancel: Cancel = lambda: False,
     dets: list[list[dict]] = []
     hists: list[np.ndarray] = []
     motion: list[Optional[float]] = []
+    detail: list[list[float]] = []
     prev_small = None
     total = max(1, int((b - a) * SAMPLE_FPS))
     grays = []
@@ -288,6 +304,11 @@ def analyse(src, a: float, b: float, cancel: Cancel = lambda: False,
         else:
             motion.append(None)
         prev_small = sg
+        # how much fine detail (text, UI) each third of the picture has: a screen recording or a
+        # chat-heavy stream has it everywhere, so Auto shows the whole picture instead of a crop
+        ed = cv2.Canny(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), 80, 200) > 0
+        third = max(1, ed.shape[1] // 3)
+        detail.append([round(float(ed[:, k * third:(k + 1) * third].mean()), 3) for k in range(3)])
         if i % 10 == 0:
             progress(min(0.95, i / total))
     n = len(frames)
@@ -337,7 +358,7 @@ def analyse(src, a: float, b: float, cancel: Cancel = lambda: False,
     progress(1.0)
     return {"v": VERSION, "a": round(a, 2), "b": round(b, 2), "W": W, "H": H, "fps": SAMPLE_FPS, "n": n,
             "bars": bars, "cuts": [round(a + c / SAMPLE_FPS, 2) for c in cuts], "tracks": tracks,
-            "motion": [None if m is None else round(m, 4) for m in motion],
+            "motion": [None if m is None else round(m, 4) for m in motion], "detail": detail,
             "cam": cam, "cam_kind": cam_kind}
 
 
@@ -405,7 +426,7 @@ def _steady(targets: list[Optional[float]], snaps: list[bool], dz: float, lo: fl
     return sm
 
 
-def camera_path(an: dict, subject: Optional[dict] = None) -> dict:
+def camera_path(an: dict, subject: Optional[dict] = None, ignore_faces: bool = False) -> dict:
     """Where the 9:16 window looks at every sample: follows whoever talks (or `subject`,
     a {t, x, y} point the user clicked), steady-cam style, snapping at cuts and speaker changes.
 
@@ -424,7 +445,7 @@ def camera_path(an: dict, subject: Optional[dict] = None) -> dict:
             s += 1
         shot_of[i] = s
     by_shot: dict[int, list[dict]] = {}
-    for t in an["tracks"]:
+    for t in ([] if ignore_faces else an["tracks"]):
         by_shot.setdefault(t["shot"], []).append(t)
 
     # the clicked person, and where they sit, to find them again in other shots
@@ -568,3 +589,78 @@ def clamp_window(an: dict, cx: float, cy: float, cw: float, ch: float) -> tuple[
     x = min(max(cx - cw / 2, bars["x"]), bars["x"] + bars["w"] - cw)
     y = min(max(cy - ch * 0.42, bars["y"]), bars["y"] + bars["h"] - ch)
     return max(0.0, x), max(0.0, y), cw, ch
+
+
+# ----------------------------------------------------------------- shots and Auto
+def shots(an: dict) -> list[dict]:
+    """The shots of the analysed stretch: [{id, a, b}] in source seconds. A shot's id is the
+    time of the cut that starts it ("0" for the first), so it survives re-analysis."""
+    edges = [an["a"]] + [c for c in an["cuts"] if an["a"] < c < an["b"]] + [an["b"]]
+    return [{"id": "0" if i == 0 else f"{edges[i]:.2f}", "a": edges[i], "b": edges[i + 1]}
+            for i in range(len(edges) - 1)]
+
+
+def _shot_samples(an: dict, a: float, b: float) -> range:
+    fps, n = an["fps"], an["n"]
+    return range(max(0, int(round((a - an["a"]) * fps))), min(n, int(round((b - an["a"]) * fps))))
+
+
+def shot_tracks(an: dict, a: float, b: float) -> list[dict]:
+    """Faces seen in [a, b] for at least a third of it: [{id, cx, cy, w, h, talk, seen}],
+    median position (fractions), how much they talk and the share of the shot they are seen."""
+    idx = _shot_samples(an, a, b)
+    n = max(1, len(idx))
+    out = []
+    for t in an["tracks"]:
+        pts = [p for p in t["f"] if a - 0.05 <= p[0] < b]
+        if len(pts) < max(3, n * 0.33):
+            continue
+        out.append({"id": t["id"], "cx": float(np.median([p[1] + p[3] / 2 for p in pts])),
+                    "cy": float(np.median([p[2] + p[4] / 2 for p in pts])),
+                    "w": float(np.median([p[3] for p in pts])), "h": float(np.median([p[4] for p in pts])),
+                    "talk": float(sum(p[5] for p in pts)), "seen": len(pts) / n})
+    return out
+
+
+def duo_windows(an: dict, a: float, b: float) -> Optional[list[list[float]]]:
+    """Two-speaker stack: a window (x, y, w, h fractions, the 1080x960 panel shape) around each
+    of the two main faces of the shot, left person first. None if there aren't two."""
+    tr = sorted(shot_tracks(an, a, b), key=lambda t: -(t["talk"] + t["w"] * t["h"] * 5))[:2]
+    if len(tr) < 2:
+        return None
+    W, H, bars = an["W"], an["H"], an["bars"]
+    ar = 1080 / 960
+    wins = []
+    for t in sorted(tr, key=lambda t: t["cx"]):
+        h = min(bars["h"], t["h"] * 3.0)
+        w = h * H * ar / W
+        if w > bars["w"]:
+            w = bars["w"]
+            h = w * W / ar / H
+        x = min(max(t["cx"] - w / 2, bars["x"]), bars["x"] + bars["w"] - w)
+        y = min(max(t["cy"] - h * 0.45, bars["y"]), bars["y"] + bars["h"] - h)
+        wins.append([round(x, 4), round(y, 4), round(w, 4), round(h, 4)])
+    return wins
+
+
+def auto_mode(an: dict, a: float, b: float, cam: Optional[dict] = None) -> str:
+    """Which layout Auto uses for the shot [a, b]. `cam` is the webcam box, if there is one."""
+    tr = shot_tracks(an, a, b)
+    if cam and (not tr or any(cam["x"] <= t["cx"] <= cam["x"] + cam["w"] and cam["y"] <= t["cy"] <= cam["y"] + cam["h"]
+                              for t in tr)):
+        return "split"  # streamer webcam over gameplay
+    cw, _ = crop_size(an)
+    if len(tr) >= 2:
+        two = sorted(tr, key=lambda t: -(t["talk"] + t["w"] * t["h"] * 5))[:2]
+        total = sum(t["talk"] for t in two) or 1e-6
+        apart = abs(two[0]["cx"] - two[1]["cx"]) > cw * 0.75
+        both_talk = min(t["talk"] for t in two) / total > 0.2
+        both_seen = min(t["seen"] for t in two) > 0.5
+        if apart and both_talk and both_seen and min(t["h"] for t in two) > 0.08:
+            return "duo"
+    if tr:
+        return "face"
+    det = [d for i in _shot_samples(an, a, b) if i < len(an.get("detail") or []) for d in [an["detail"][i]]]
+    if det and float(np.median([min(d) for d in det])) > 0.07:
+        return "blur"  # detail everywhere (screen, UI, text): show the whole picture
+    return "action"

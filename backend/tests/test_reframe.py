@@ -128,7 +128,7 @@ def test_camera_commands_follow_the_path_and_skip_cuts():
     path = reframe.camera_path(an)["path"]
     txt = engine.camera_commands(an, path, 0.0, 10.0, 25.0)
     lines = [ln for ln in txt.splitlines() if ln]
-    assert lines[0].startswith("0.0000 crop@cam x ")
+    assert lines[0].startswith("0.0000 crop@cam0 x ")
     assert 2 <= len(lines) < 30  # only where the window moves
     # with a clean-up cut removing 4-6 s, the jump to the second person happens at 4 s of output
     txt = engine.camera_commands(an, path, 0.0, 8.0, 25.0, keeps=[(0.0, 4.0), (6.0, 10.0)])
@@ -162,3 +162,77 @@ def test_clean_layout():
     assert lay["subject"] == {"t": 3.33, "x": 0.5, "y": 0.0}
     assert engine.clean_layout(lay, per_clip=False) == {"mode": "blur", "bg": "color", "bg_color": "#ABCDEF",
                                                        "seam": False, "split": 0.7}
+
+
+def test_auto_picks_a_layout_per_shot():
+    two = [_track(0, 0.1, lambda i: 0.3 if i % 20 < 10 else 0.0, n=40),
+           _track(1, 0.75, lambda i: 0.0 if i % 20 < 10 else 0.3, n=40)]
+    one = [_track(2, 0.4, lambda i: 0.3, n=70, shot=1, start=40)]
+    an = _analysis(two + one, cuts=[4.0, 7.0])
+    an["detail"] = [[0.01, 0.01, 0.01]] * 70 + [[0.12, 0.15, 0.11]] * 30  # a screen with text in the last shot
+    modes = [reframe.auto_mode(an, sh["a"], sh["b"]) for sh in reframe.shots(an)]
+    assert modes == ["duo", "face", "blur"]
+    an["detail"] = [[0.01, 0.01, 0.01]] * 100
+    assert reframe.auto_mode(an, 7.0, 10.0) == "action"
+    # a webcam box with the streamer in it: split screen
+    cam = {"x": 0.35, "y": 0.2, "w": 0.3, "h": 0.4}
+    assert reframe.auto_mode(an, 4.0, 7.0, cam) == "split"
+    wins = reframe.duo_windows(an, 0.0, 4.0)
+    assert wins[0][0] < wins[1][0] and all(abs(w[2] * 1920 / (w[3] * 1080) - 1080 / 960) < 0.01 for w in wins)
+
+
+def test_plan_shots_overrides_and_fallbacks():
+    two = [_track(0, 0.1, lambda i: 0.3 if i % 20 < 10 else 0.0, n=50),
+           _track(1, 0.75, lambda i: 0.0 if i % 20 < 10 else 0.3, n=50)]
+    an = _analysis(two + [_track(2, 0.4, lambda i: 0.3, shot=1, start=50)], cuts=[5.0])
+    plan = engine.plan_shots(engine.RenderOptions(mode="auto"), an, 1.0, 9.0)
+    assert [(p["id"], p["mode"], p["a"], p["b"]) for p in plan] == [("0", "duo", 1.0, 5.0), ("5.00", "face", 5.0, 9.0)]
+    frame = {"x": 0.3, "y": 0.5, "zoom": 1.5}
+    o = engine.RenderOptions(mode="auto", shots={"5.00": {"mode": "center", "frame": frame}, "0": {"mode": "pip"}})
+    plan = engine.plan_shots(o, an, 1.0, 9.0)
+    assert plan[0]["mode"] == "face"  # pip without a webcam box falls back
+    assert plan[1]["mode"] == "center" and plan[1]["frame"] == frame
+    segs = engine._out_segments(plan, 1.0, [(1.0, 3.0), (6.0, 9.0)])  # clean-up cut from 3 to 6 s
+    assert [(round(s["oa"], 2), round(s["ob"], 2), s["spec"]["mode"]) for s in segs] == [(0.0, 2.0, "face"), (2.0, 5.0, "center")]
+
+
+@pytest.mark.parametrize("opts", [
+    {"mode": "pip", "cam": {"x": 0.7, "y": 0.0, "w": 0.3, "h": 0.3}},
+    {"mode": "pip", "cam": {"x": 0.7, "y": 0.0, "w": 0.3, "h": 0.3}, "pip": {"shape": "circle", "pos": "bl", "size": 0.5}},
+    {"mode": "action"},
+    {"mode": "duo"},  # no two people in the test pattern: face follow
+])
+def test_render_new_layouts(tmp_path, sample_video, opts):
+    out = tmp_path / "clip.mp4"
+    engine.render_clip(sample_video, [], 1.0, 4.0, "", out,
+                       engine.RenderOptions(preset="ultrafast", encoder="x264", captions=False, title=False, **opts))
+    assert out.exists() and 2.5 < engine.probe_duration(out) < 4.5
+
+
+def test_render_several_layouts_in_one_clip(tmp_path, sample_video):
+    an = engine.blank_analysis(sample_video)
+    an.update(a=0.0, b=12.0, n=120, cuts=[3.0], motion=[None] * 120, detail=[[0, 0, 0]] * 120)
+    o = engine.RenderOptions(preset="ultrafast", encoder="x264", captions=False, title=False, mode="face",
+                             shots={"3.00": {"mode": "blur"}})
+    out = tmp_path / "mixed.mp4"
+    engine.render_clip(sample_video, [], 1.0, 6.0, "", out, o, analysis=an)
+    assert 4.9 < engine.probe_duration(out) < 5.6
+
+
+def test_upscale_skips_safely(tmp_path, sample_video, monkeypatch):
+    v = tmp_path / "v.mp4"
+    v.write_bytes(sample_video.read_bytes())
+    monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: None)
+    assert engine.upscale_video(v, tmp_path / "tools") is False
+    assert v.read_bytes() == sample_video.read_bytes()
+
+
+def test_old_face_default_moves_to_auto(tmp_path):
+    import json
+    from clipstudio.settings import Settings
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"render": {"mode": "face", "font_size": 90}}))
+    s = Settings(p).get()
+    assert s["render"]["mode"] == "auto" and s["render"]["font_size"] == 90
+    p.write_text(json.dumps({"layouts_v2": True, "render": {"mode": "face"}}))
+    assert Settings(p).get()["render"]["mode"] == "face"  # chosen after the change: kept
