@@ -87,3 +87,13 @@ def test_app_quit_asks_backend_to_exit(tmp_path, monkeypatch):
     with TestClient(api.create_app(home=tmp_path / "home")) as client:
         assert client.post("/app/quit").json() == {"ok": True}
     assert called == [True]
+
+
+def test_cancel_stuck_job_right_away(tmp_path):
+    """A job left "downloading" with nothing working on it (e.g. after a crash) cancels at once."""
+    app = api.create_app(home=tmp_path / "home", start_queue=False)
+    with TestClient(app) as client:
+        jid = app.state.db.add_job("https://example.com/v", {})
+        app.state.db.update_job(jid, status="downloading")
+        client.post(f"/jobs/{jid}/cancel")
+        assert client.get(f"/jobs/{jid}").json()["status"] == "cancelled"
