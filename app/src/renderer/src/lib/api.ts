@@ -130,7 +130,8 @@ export interface CaptionStyle {
 export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
 
 export interface CamBox { x: number; y: number; w: number; h: number }
-export type LayoutMode = 'face' | 'blur' | 'center' | 'split'
+export type LayoutMode = 'auto' | 'face' | 'center' | 'blur' | 'split' | 'duo' | 'pip' | 'action'
+export type ShotMode = Exclude<LayoutMode, 'auto'>
 /** Manual framing from the preview. face/center: centre of the 9:16 window in the source (0-1) + zoom.
  *  blur: x = part of the video shown, y = its height on screen, zoom = its width. split: the gameplay window. */
 export interface Frame { x: number | null; y: number | null; zoom: number }
@@ -140,7 +141,12 @@ export interface ClipLayout {
   mode: LayoutMode; cam: CamBox | null; split: number
   frame?: Frame | null; subject?: Subject | null
   bg?: Background; bg_color?: string; seam?: boolean
+  /** per shot (id from the framing analysis): the user's layout / framing for that shot */
+  shots?: Record<string, { mode?: ShotMode; frame?: Frame }>
+  pip?: { shape: 'rounded' | 'circle'; pos: 'tl' | 'tr' | 'bl' | 'br'; size: number }
+  upscale?: boolean
 }
+export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
 export interface Framing {
   W: number; H: number; fps: number; a: number
@@ -149,12 +155,15 @@ export interface Framing {
   cam: CamBox | null
   cam_kind: 'cam' | 'fullcam' | 'none'
   path: [number, number, number, number][]  // [t, cx, cy, snap]
+  action_path: [number, number, number, number][]  // same, following the action instead of faces
+  shots: Shot[]
   tracks: { id: number; f: [number, number, number, number, number][] }[]  // [t, x, y, w, h]
 }
 export interface Overlay { file: string; x: number; y: number; w: number; opacity: number; s: number | null; e: number | null }
 
 export interface ClipLook {
   layout: ClipLayout
+  source_height: number
   overlays: Overlay[]
   channel: string | null
   style: CaptionStyle

@@ -164,9 +164,14 @@ export function SettingsView({ api, onSaved, onRestart }: { api: Api; onSaved: (
           <div>
             <Label>Crop</Label>
             <Select value={s.render.mode} onChange={(e) => setR('mode', e.target.value as Settings['render']['mode'])}>
+              <option value="auto">Auto (best layout per shot)</option>
               <option value="face">Face follow</option>
-              <option value="blur">Blur background</option>
               <option value="center">Center crop</option>
+              <option value="blur">Fit (blur background)</option>
+              <option value="split">Split screen (webcam on top)</option>
+              <option value="pip">Picture in picture</option>
+              <option value="duo">Two speakers</option>
+              <option value="action">Gameplay focus</option>
             </Select>
           </div>
           <div>
