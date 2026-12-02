@@ -53,6 +53,14 @@ export function saveConfig(cfg: Partial<AppConfig>): AppConfig {
   return next
 }
 
+/**
+ * Where the backend keeps its database and settings. Taken from Windows itself (not the APPDATA
+ * variable), so the app opens the same campaigns and clips however it was launched.
+ */
+function dataHome(): string {
+  return process.env.CLIPSTUDIO_HOME || join(app.getPath('appData'), 'ClipStudio')
+}
+
 let child: ChildProcess | null = null
 
 async function healthy(port: number): Promise<boolean> {
@@ -74,7 +82,7 @@ export async function startBackend(): Promise<{ url: string; error?: string }> {
   appendFileSync(logFile(), `\n--- ${new Date().toISOString()} starting ${cfg.pythonPath}\n`)
   child = spawn(cfg.pythonPath, ['-m', 'clipstudio', '--port', String(cfg.port)], {
     cwd: cfg.backendDir,
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
+    env: { ...process.env, CLIPSTUDIO_HOME: dataHome(), PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
     windowsHide: true
   })
   let spawnError = ''
