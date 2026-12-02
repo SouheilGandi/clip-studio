@@ -28,6 +28,7 @@ class JobQueue:
     def __init__(self, db: DB, settings: Settings, hub: EventHub, home: Path | None = None):
         self.db = db
         self.fonts = styles.fonts_dir(home) if home else None
+        self.assets = (home / "assets") if home else Path("assets")
         self.settings = settings
         self.hub = hub
         self.gpu_lock = threading.Lock()
@@ -60,6 +61,11 @@ class JobQueue:
             self._submit(jid)
         return ids
 
+    def is_running(self, jid: int) -> bool:
+        """True while a worker holds the job (also during "pick more", when its status can be done)."""
+        with self._lock:
+            return jid in self._running
+
     def cancel(self, jid: int) -> None:
         job = self.db.job(jid)
         if not job:
@@ -89,7 +95,8 @@ class JobQueue:
     # ------------------------------------------------------------- review screen
     def edit_clip(self, cid: int, start: float | None = None, end: float | None = None,
                   title: str | None = None, style: dict | None = None, captions: list | None = None,
-                  reset_style: bool = False, reset_captions: bool = False) -> dict:
+                  reset_style: bool = False, reset_captions: bool = False,
+                  layout: dict | None = None, overlays: list | None = None) -> dict:
         """Change a clip's range, hook title, style or caption text, then re-render it."""
         c = self.db.clip(cid)
         if not c:
@@ -115,10 +122,72 @@ class JobQueue:
             fields["captions"] = [{"s": round(float(x["s"]), 2), "e": round(float(x["e"]), 2),
                                    "text": str(x.get("text", "")).strip()[:300]}
                                   for x in captions if float(x["e"]) > float(x["s"])]
+        if layout is not None:
+            lay = {"mode": layout.get("mode") if layout.get("mode") in ("face", "blur", "center", "split") else None}
+            if lay["mode"] == "split" and isinstance(layout.get("cam"), dict):
+                cam = {k: round(max(0.0, min(1.0, float(layout["cam"].get(k, 0)))), 4) for k in ("x", "y", "w", "h")}
+                split = max(0.2, min(0.7, float(layout.get("split") or 0.4)))
+                lay.update(cam=cam, split=split)
+                if job:  # remember this streamer's webcam for their next videos
+                    self.db.save_layout(self.layout_keys(job)[0], cam, split)
+            fields["layout"] = lay if lay["mode"] else None
+        if overlays is not None:
+            clean = []
+            for o in overlays[:12]:
+                if not o.get("file") or not (self.assets / Path(o["file"]).name).exists():
+                    continue
+                clean.append({"file": Path(o["file"]).name,
+                              "x": max(0.0, min(1.0, float(o.get("x", 0.5)))),
+                              "y": max(0.0, min(1.0, float(o.get("y", 0.5)))),
+                              "w": max(0.03, min(1.0, float(o.get("w", 0.3)))),
+                              "opacity": max(0.1, min(1.0, float(o.get("opacity", 1)))),
+                              "s": None if o.get("s") in (None, "") else max(0.0, float(o["s"])),
+                              "e": None if o.get("e") in (None, "") else max(0.0, float(o["e"]))})
+            fields["overlays"] = clean
         self.db.update_clip(cid, status="rendering", **fields)
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
         self.render_pool.submit(self._rerender_safe, cid)
         return self.db.clip(cid) or {}
+
+    # ------------------------------------------------------------- layout + overlays
+    def layout_keys(self, job: dict) -> list[str]:
+        """Where a webcam box is remembered, most specific first."""
+        keys = []
+        if job.get("channel"):
+            keys.append(f"channel:{job['channel'].strip().lower()}")
+        if job.get("campaign_id"):
+            keys.append(f"campaign:{job['campaign_id']}")
+        keys.append(f"job:{job['id']}")
+        return keys
+
+    def _clip_render_opts(self, c: dict, base: engine.RenderOptions) -> engine.RenderOptions:
+        from dataclasses import replace
+        lay = c.get("layout") or {}
+        fields: dict = {}
+        if lay.get("mode") in ("face", "blur", "center", "split"):
+            fields["mode"] = lay["mode"]
+        if fields.get("mode") == "split":
+            job = self.db.job(c["job_id"]) or {}
+            saved = self.db.layout(*self.layout_keys(job)) if job else None
+            fields["cam"] = lay.get("cam") or (saved or {}).get("cam")
+            fields["split"] = float(lay.get("split") or (saved or {}).get("split") or 0.4)
+        fields["overlays"] = [{**o, "path": str(self.assets / Path(o["file"]).name)}
+                              for o in (c.get("overlays") or []) if o.get("file")]
+        return replace(base, **fields)
+
+    def detect_cam(self, cid: int) -> dict:
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        saved = self.db.layout(*self.layout_keys(job))
+        if saved:
+            return {"cam": saved["cam"], "split": saved["split"], "source": "saved"}
+        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
+        if not src:
+            raise ValueError("source video not found")
+        cam = engine.detect_cam(src, c["start"], c["end"])
+        return {"cam": cam, "split": 0.4, "source": "auto" if cam else "none"}
 
     def clip_look(self, cid: int) -> dict:
         """What the editor needs: resolved style, the clip's own part of it, and caption lines."""
@@ -133,7 +202,13 @@ class JobQueue:
         opts, render, _ = self._options(job) if job else ({}, engine.RenderOptions(), "")
         pad = render.pad
         chunks = styles.effective_chunks(segs, c["start"] - pad, c["end"] + pad, style["words"], c.get("captions"))
+        lay = c.get("layout") or {}
+        saved = self.db.layout(*self.layout_keys(job)) if job else None
+        layout = {"mode": lay.get("mode") or render.mode,
+                  "cam": lay.get("cam") or (saved or {}).get("cam"),
+                  "split": lay.get("split") or (saved or {}).get("split") or 0.4}
         return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")),
+                "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
                 "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
                 "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity}
@@ -246,7 +321,8 @@ class JobQueue:
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
-        engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,
+        engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
+                           self._clip_render_opts(c, render_opts), cancel,
                            style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts)
         old = c.get("path")
         if old and Path(old) != out:
@@ -376,9 +452,12 @@ class JobQueue:
                 video, title = local, local.stem
             else:
                 self._set(jid, status="downloading", progress=0, message="starting download")
+                info: dict = {}
                 video = engine.download(source, work_root / "_downloads" / f"job_{jid}",
-                                        self._progress(jid, "downloading"), cancel)
+                                        self._progress(jid, "downloading"), cancel, info=info)
                 title = video.stem
+                if info.get("channel"):
+                    self.db.update_job(jid, channel=info["channel"])
             workdir = work_root / f"{jid:04d}_{engine.slug(title)}"
             workdir.mkdir(parents=True, exist_ok=True)
             src = workdir / ("source" + video.suffix.lower())

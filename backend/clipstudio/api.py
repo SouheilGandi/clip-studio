@@ -31,6 +31,12 @@ class ClipEdit(BaseModel):
     captions: list[dict] | None = None  # edited caption lines [{s, e, text}]
     reset_style: bool = False        # back to the campaign / app style
     reset_captions: bool = False     # back to automatic captions
+    layout: dict | None = None       # {mode: face|blur|center|split, cam: {x,y,w,h}, split}
+    overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
+
+
+class AssetSource(BaseModel):
+    path: str  # an image on this computer
 
 
 class NewClip(BaseModel):
@@ -204,7 +210,31 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.patch("/clips/{cid}")
     def edit_clip(cid: int, body: ClipEdit):
         return _guard(queue.edit_clip, cid, body.start, body.end, body.title, body.style, body.captions,
-                      body.reset_style, body.reset_captions)
+                      body.reset_style, body.reset_captions, body.layout, body.overlays)
+
+    @app.post("/clips/{cid}/detect-cam")
+    def detect_cam(cid: int):
+        return _guard(queue.detect_cam, cid)
+
+    @app.post("/assets")
+    def add_asset(body: AssetSource):
+        import hashlib
+        src = Path(body.path.strip('"'))
+        ext = src.suffix.lower()
+        if not src.is_file() or ext not in IMAGE_TYPES:
+            raise HTTPException(400, "pick a PNG, JPG or WEBP image")
+        queue.assets.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha1(src.read_bytes()).hexdigest()[:16] + ext
+        if not (queue.assets / name).exists():
+            shutil.copy2(src, queue.assets / name)
+        return {"file": name}
+
+    @app.get("/assets/{name}")
+    def get_asset(name: str):
+        p = queue.assets / Path(name).name
+        if not p.is_file():
+            raise HTTPException(404, "asset not found")
+        return FileResponse(p, media_type=IMAGE_TYPES.get(p.suffix.lower(), "image/png"))
 
     @app.get("/clips/{cid}/look")
     def clip_look(cid: int):
@@ -295,7 +325,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         c = _campaign(cid)
         jobs = [j for j in db.jobs() if j.get("campaign_id") == cid]
         if with_projects:
-            busy = [j for j in jobs if j["status"] in ("queued", *ACTIVE)]
+            busy = [j for j in jobs if j["status"] in ("queued", *ACTIVE) or queue.is_running(j["id"])]
             if busy:
                 raise HTTPException(409, f"{len(busy)} video(s) of this campaign are still processing. "
                                          "Cancel them on the Upload screen first.")
@@ -305,7 +335,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
             for j in jobs:
                 wd = Path(j["workdir"]).resolve() if j.get("workdir") else None
                 # only folders the app created inside the work folder
-                if wd and wd.is_dir() and wd != work_root and work_root in wd.parents:
+                # and named the way the app names project folders (NNNN_title)
+                if (wd and wd.is_dir() and wd != work_root and work_root in wd.parents
+                        and wd.name.startswith(f"{j['id']:04d}_")):
                     freed += sum(f.stat().st_size for f in wd.rglob("*") if f.is_file())
                     shutil.rmtree(wd, ignore_errors=True)
                 shutil.rmtree(work_root / "_downloads" / f"job_{j['id']}", ignore_errors=True)

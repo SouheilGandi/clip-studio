@@ -75,12 +75,15 @@ def _run(cmd, cancel: Callable[[], bool] = lambda: False, **kw) -> None:
 
 # ----------------------------------------------------------------- DOWNLOAD
 def download(url: str, dest_dir: Path, progress: Progress = _noop,
-             cancel: Callable[[], bool] = lambda: False) -> Path:
+             cancel: Callable[[], bool] = lambda: False, info: Optional[dict] = None) -> Path:
+    """Download with yt-dlp. `info`, if given, receives {"channel": ...} (used to remember
+    each streamer's webcam position)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "yt_dlp",
            "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
            "--merge-output-format", "mp4", "--newline", "--no-playlist",
            "-o", str(dest_dir / "%(title).60s.%(ext)s"),
+           "--print", "after_move:CHANNEL=%(channel,uploader,uploader_id)s",
            "--print", "after_move:filepath", url]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace")
@@ -93,7 +96,10 @@ def download(url: str, dest_dir: Path, progress: Progress = _noop,
         line = line.strip()
         tail = (tail + [line])[-15:]
         m = re.search(r"\[download\]\s+([\d.]+)%", line)
-        if m:
+        if line.startswith("CHANNEL="):
+            if info is not None and line[8:] not in ("", "NA"):
+                info["channel"] = line[8:][:120]
+        elif m:
             progress(float(m.group(1)) / 100, "downloading")
         elif line and not line.startswith("[") and Path(line).suffix:
             path = Path(line)
@@ -202,6 +208,40 @@ def face_track_frames(clip_path, out_w, out_h):
     cap.release()
 
 
+def detect_cam(src: Path, start: float, end: float, samples: int = 10) -> Optional[dict]:
+    """Guess the streamer's webcam box: the median face over a few frames, grown to a
+    webcam-sized rectangle. Returns {x, y, w, h} as 0-1 fractions of the frame, or None."""
+    import cv2
+    if not hasattr(cv2, "CascadeClassifier"):
+        return None
+    casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    cap = cv2.VideoCapture(str(src))
+    W = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1
+    H = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1
+    boxes = []
+    for i in range(samples):
+        cap.set(cv2.CAP_PROP_POS_MSEC, (start + (end - start) * (i + 0.5) / samples) * 1000)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        scale = 540 / H
+        gray = cv2.cvtColor(cv2.resize(frame, (int(W * scale), 540)), cv2.COLOR_BGR2GRAY)
+        faces = casc.detectMultiScale(gray, 1.1, 5, minSize=(20, 20))
+        if len(faces):
+            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+            boxes.append((x / scale, y / scale, w / scale, h / scale))
+    cap.release()
+    if len(boxes) < max(2, samples // 4):
+        return None
+    boxes.sort(key=lambda b: b[0])
+    x, y, w, h = boxes[len(boxes) // 2]
+    cx, cy = x + w / 2, y + h / 2
+    bw, bh = min(W, w * 3.4), min(H, h * 2.8)
+    bx = min(max(0, cx - bw / 2), W - bw)
+    by = min(max(0, cy - bh * 0.45), H - bh)
+    return {"x": round(bx / W, 4), "y": round(by / H, 4), "w": round(bw / W, 4), "h": round(bh / H, 4)}
+
+
 def probe_fps(path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                         "stream=r_frame_rate", "-of", "csv=p=0", str(path)],
@@ -222,7 +262,7 @@ def probe_duration(path) -> float:
 # ----------------------------------------------------------------- RENDER
 @dataclass
 class RenderOptions:
-    mode: str = "face"            # face | blur | center
+    mode: str = "face"            # face | blur | center | split (streamer cam on top)
     font: str = "Arial Black" if os.name == "nt" else "DejaVu Sans"
     font_size: int = 86
     words: int = 3                # max words per caption line
@@ -235,6 +275,9 @@ class RenderOptions:
     logo_pos: str = "tr"          # tl | tr | bl | br
     logo_scale: float = 0.12      # logo width as a fraction of the frame width
     logo_opacity: float = 1.0
+    cam: Optional[dict] = None    # split mode: webcam box in the source, {x, y, w, h} as 0-1 fractions
+    split: float = 0.4            # split mode: share of the height given to the webcam
+    overlays: list = field(default_factory=list)  # images: {path, x, y (centre 0-1), w (0-1), opacity, s, e}
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "RenderOptions":
@@ -246,16 +289,62 @@ class RenderOptions:
 LOGO_MARGIN = 48
 
 
-def logo_filter(base: str, logo_input: int, opts: RenderOptions) -> str:
-    """filter_complex part that puts the logo (input #logo_input) over stream [base] -> [v]."""
-    w = max(16, int(OUT_W * opts.logo_scale)) // 2 * 2
+def image_specs(opts: RenderOptions) -> list[dict]:
+    """Every image to burn in (campaign logo first, then the clip's overlays) as overlay specs."""
+    out = []
     m = LOGO_MARGIN
-    x = f"{m}" if opts.logo_pos in ("tl", "bl") else f"W-w-{m}"
-    # bottom logos sit above the caption zone's lower margin, top logos above the hook title
-    y = f"{m}" if opts.logo_pos in ("tl", "tr") else f"H-h-{m + 120}"
-    alpha = f",colorchannelmixer=aa={opts.logo_opacity:.2f}" if opts.logo_opacity < 0.999 else ""
-    return (f"[{logo_input}:v]scale={w}:-1,format=rgba{alpha}[lg];"
-            f"[{base}][lg]overlay=x={x}:y={y}:format=auto[v]")
+    if opts.logo and Path(opts.logo).exists():
+        out.append({"path": opts.logo, "w": opts.logo_scale, "opacity": opts.logo_opacity,
+                    "x": f"{m}" if opts.logo_pos in ("tl", "bl") else f"W-w-{m}",
+                    # bottom logos sit a bit higher, top logos above the hook title
+                    "y": f"{m}" if opts.logo_pos in ("tl", "tr") else f"H-h-{m + 120}"})
+    for o in opts.overlays or []:
+        p = o.get("path")
+        if not p or not Path(p).exists():
+            continue
+        cx, cy = float(o.get("x", 0.5)), float(o.get("y", 0.5))
+        spec = {"path": p, "w": float(o.get("w", 0.3)), "opacity": float(o.get("opacity", 1.0)),
+                "x": f"{cx * OUT_W:.0f}-w/2", "y": f"{cy * OUT_H:.0f}-h/2"}
+        if o.get("s") is not None or o.get("e") is not None:
+            s0 = float(o.get("s") or 0) + opts.pad
+            e0 = float(o["e"]) + opts.pad if o.get("e") is not None else 1e6
+            spec["enable"] = f"between(t,{s0:.2f},{e0:.2f})"
+        out.append(spec)
+    return out
+
+
+def image_chain(base: str, specs: list[dict], first_input: int) -> tuple[str, str]:
+    """filter_complex text that stacks the images (inputs first_input...) over [base]."""
+    parts, cur = [], base
+    for i, sp in enumerate(specs):
+        w = max(8, int(OUT_W * max(0.02, min(1.0, sp["w"])))) // 2 * 2
+        alpha = f",colorchannelmixer=aa={sp['opacity']:.2f}" if sp["opacity"] < 0.999 else ""
+        enable = f":enable='{sp['enable']}'" if sp.get("enable") else ""
+        parts.append(f"[{first_input + i}:v]scale={w}:-1,format=rgba{alpha}[im{i}]")
+        parts.append(f"[{cur}][im{i}]overlay=x={sp['x']}:y={sp['y']}:format=auto{enable}[ov{i}]")
+        cur = f"ov{i}"
+    return ";".join(parts), cur
+
+
+def base_filter(opts: RenderOptions) -> str:
+    """filter_complex text that turns input 0 (the cut) into the 1080x1920 frame [base]."""
+    if opts.mode == "blur":
+        return (f"[0:v]split=2[b0][f0];[b0]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"
+                f"crop={OUT_W}:{OUT_H},boxblur=25:2,eq=brightness=-0.08[bg];[f0]scale={OUT_W}:-2[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+    if opts.mode == "split":
+        cam = opts.cam or {"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.3}
+        cam_h = int(OUT_H * max(0.2, min(0.7, opts.split))) // 2 * 2
+        game_h = OUT_H - cam_h
+        ar = OUT_W / game_h
+        cx, cy = (max(0.0, min(0.98, float(cam[k]))) for k in ("x", "y"))
+        cw, ch = (max(0.02, min(1.0, float(cam[k]))) for k in ("w", "h"))
+        return (f"[0:v]split=2[c0][g0];"
+                f"[c0]crop=iw*{min(cw, 1 - cx):.4f}:ih*{min(ch, 1 - cy):.4f}:iw*{cx:.4f}:ih*{cy:.4f},"
+                f"scale={OUT_W}:{cam_h}:force_original_aspect_ratio=increase,crop={OUT_W}:{cam_h},setsar=1[cam];"
+                f"[g0]crop='min(iw,ih*{ar:.5f})':'min(iw,ih*{ar:.5f})/{ar:.5f}',"
+                f"scale={OUT_W}:{game_h},setsar=1[game];[cam][game]vstack=2[base]")
+    return f"[0:v]crop=ih*9/16:ih,scale={OUT_W}:{OUT_H},setsar=1[base]"
 
 
 def _filter_path(p: Path, cwd: Path) -> str:
@@ -297,20 +386,17 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title)) else "null"
         final = out_path.name
-        logo = Path(opts.logo) if opts.logo else None
-        if logo and not logo.exists():
-            logo = None
+        specs = image_specs(opts)
+        images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
         if opts.mode == "face":
             fps = probe_fps(tmp)
-            if logo:
-                video = ["-filter_complex", f"[0:v]{subs}[s];" + logo_filter("s", 2, opts), "-map", "[v]"]
-                extra = ["-i", str(logo)]
-            else:
-                video, extra = ["-map", "0:v", "-vf", subs], []
+            chain, top = image_chain("0:v", specs, 2)
+            graph = (chain + ";" if chain else "") + f"[{top}]{subs}[v]"
             ff = subprocess.Popen(
                 ["ffmpeg", "-y", "-loglevel", "error",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", f"{fps:.3f}", "-i", "-",
-                 "-i", tmp.name, *extra, *video, "-map", "1:a?", "-shortest", *enc, final],
+                 "-i", tmp.name, *images, "-filter_complex", graph, "-map", "[v]", "-map", "1:a?",
+                 "-shortest", *enc, final],
                 stdin=subprocess.PIPE, cwd=out)
             assert ff.stdin is not None
             try:
@@ -327,16 +413,10 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             if ff.wait() != 0:
                 raise RuntimeError("ffmpeg failed")
         else:
-            if opts.mode == "blur":
-                vf = (f"[0:v]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,crop={OUT_W}:{OUT_H},"
-                      f"boxblur=25:2,eq=brightness=-0.08[bg];[0:v]scale={OUT_W}:-2[fg];"
-                      f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{subs}[s]")
-            else:
-                vf = f"[0:v]crop=ih*9/16:ih,scale={OUT_W}:{OUT_H},{subs}[s]"
-            vf += (";" + logo_filter("s", 1, opts)) if logo else ";[s]null[v]"
-            extra = ["-i", str(logo)] if logo else []
-            _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *extra, "-filter_complex", vf,
-                  "-map", "[v]", "-map", "0:a?", *enc, final], cancel, cwd=out)
+            chain, top = image_chain("base", specs, 1)
+            graph = base_filter(opts) + (";" + chain if chain else "") + f";[{top}]{subs}[v]"
+            _run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
+                  "-map", "[v]", "-map", "0:a?", "-shortest", *enc, final], cancel, cwd=out)
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
