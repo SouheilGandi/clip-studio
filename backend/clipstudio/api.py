@@ -325,7 +325,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         c = _campaign(cid)
         jobs = [j for j in db.jobs() if j.get("campaign_id") == cid]
         if with_projects:
-            busy = [j for j in jobs if j["status"] in ("queued", *ACTIVE)]
+            busy = [j for j in jobs if j["status"] in ("queued", *ACTIVE) or queue.is_running(j["id"])]
             if busy:
                 raise HTTPException(409, f"{len(busy)} video(s) of this campaign are still processing. "
                                          "Cancel them on the Upload screen first.")
@@ -335,7 +335,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
             for j in jobs:
                 wd = Path(j["workdir"]).resolve() if j.get("workdir") else None
                 # only folders the app created inside the work folder
-                if wd and wd.is_dir() and wd != work_root and work_root in wd.parents:
+                # and named the way the app names project folders (NNNN_title)
+                if (wd and wd.is_dir() and wd != work_root and work_root in wd.parents
+                        and wd.name.startswith(f"{j['id']:04d}_")):
                     freed += sum(f.stat().st_size for f in wd.rglob("*") if f.is_file())
                     shutil.rmtree(wd, ignore_errors=True)
                 shutil.rmtree(work_root / "_downloads" / f"job_{j['id']}", ignore_errors=True)

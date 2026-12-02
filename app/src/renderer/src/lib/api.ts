@@ -114,7 +114,15 @@ export interface CaptionStyle {
 
 export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
 
+export interface CamBox { x: number; y: number; w: number; h: number }
+export type LayoutMode = 'face' | 'blur' | 'center' | 'split'
+export interface ClipLayout { mode: LayoutMode; cam: CamBox | null; split: number }
+export interface Overlay { file: string; x: number; y: number; w: number; opacity: number; s: number | null; e: number | null }
+
 export interface ClipLook {
+  layout: ClipLayout
+  overlays: Overlay[]
+  channel: string | null
   style: CaptionStyle
   own_style: Partial<CaptionStyle>
   edited: boolean
@@ -204,11 +212,15 @@ export class Api {
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
   editClip = (clipId: number, patch: {
     start?: number; end?: number; title?: string; style?: Partial<CaptionStyle>; captions?: CaptionLine[]
-    reset_style?: boolean; reset_captions?: boolean
+    reset_style?: boolean; reset_captions?: boolean; layout?: ClipLayout; overlays?: Overlay[]
   }) =>
     this.req<Clip>(`/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) })
   addClip = (jobId: number, start: number, end: number, title = '') =>
     this.req<Clip>(`/jobs/${jobId}/clips`, { method: 'POST', body: JSON.stringify({ start, end, title }) })
+  detectCam = (clipId: number) =>
+    this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
+  addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
+  assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   look = (clipId: number) => this.req<ClipLook>(`/clips/${clipId}/look`)
   applyStyle = (clipId: number) => this.req<{ rerendering: number }>(`/clips/${clipId}/apply-style`, { method: 'POST' })
   styles = () => this.req<{ default: CaptionStyle; presets: StylePreset[] }>('/styles')
