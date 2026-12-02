@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
+from . import styles
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -26,6 +27,10 @@ class ClipEdit(BaseModel):
     start: float | None = None
     end: float | None = None
     title: str | None = None
+    style: dict | None = None        # this clip's own style (partial), see styles.py
+    captions: list[dict] | None = None  # edited caption lines [{s, e, text}]
+    reset_style: bool = False        # back to the campaign / app style
+    reset_captions: bool = False     # back to automatic captions
 
 
 class NewClip(BaseModel):
@@ -76,7 +81,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     settings = Settings(home / "settings.json")
     db = DB(home / "clipstudio.db")
     hub = EventHub()
-    queue = JobQueue(db, settings, hub)
+    queue = JobQueue(db, settings, hub, home)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -198,7 +203,34 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     @app.patch("/clips/{cid}")
     def edit_clip(cid: int, body: ClipEdit):
-        return _guard(queue.edit_clip, cid, body.start, body.end, body.title)
+        return _guard(queue.edit_clip, cid, body.start, body.end, body.title, body.style, body.captions,
+                      body.reset_style, body.reset_captions)
+
+    @app.get("/clips/{cid}/look")
+    def clip_look(cid: int):
+        return _guard(queue.clip_look, cid)
+
+    @app.post("/clips/{cid}/apply-style")
+    def apply_style(cid: int):
+        return {"rerendering": _guard(queue.apply_style_everywhere, cid)}
+
+    # styles + fonts (for the editor and its live preview)
+    @app.get("/styles")
+    def list_styles():
+        return {"default": styles.DEFAULT_STYLE,
+                "presets": [{"id": k, "label": v["label"], "style": styles.preset_style(k)}
+                            for k, v in styles.PRESETS.items()]}
+
+    @app.get("/fonts")
+    def list_fonts():
+        return styles.list_fonts(home)
+
+    @app.get("/fonts/file/{name}")
+    def font_file(name: str):
+        p = styles.fonts_dir(home) / Path(name).name
+        if not p.is_file() or p.suffix.lower() not in (".ttf", ".otf"):
+            raise HTTPException(404, "font not found")
+        return FileResponse(p, media_type="font/ttf" if p.suffix.lower() == ".ttf" else "font/otf")
 
     @app.post("/clips/{cid}/{action}")
     def review_clip(cid: int, action: str):
