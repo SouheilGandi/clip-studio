@@ -680,6 +680,32 @@ def upscale_video(video: Path, folder: Path, cancel: Callable[[], bool] = lambda
         shutil.rmtree(work, ignore_errors=True)
 
 
+def upscale_frame(src: Path, t: float, win: list[float], folder: Path, out_dir: Path) -> tuple[Path, Path]:
+    """Before / after picture of AI upscale for one moment: the window (x, y, w, h fractions)
+    of the source frame at t, as it is and through Real-ESRGAN x2. Raises with the reason
+    when the upscaler can't run, so the app can say why."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    W, H = reframe.probe_size(src)
+    x, y = int(_clamp(win[0], 0, 1) * W), int(_clamp(win[1], 0, 1) * H)
+    w, h = _even(min(W - x, win[2] * W)), _even(min(H - y, win[3] * H))
+    before, after = out_dir / "before.png", out_dir / "after.png"
+    after.unlink(missing_ok=True)
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{max(0.0, t):.2f}", "-i", src, "-frames:v", "1",
+          "-vf", f"crop={w}:{h}:{x}:{y}", before])
+    try:
+        exe = upscaler_exe(folder)
+    except Exception as e:
+        raise RuntimeError(f"could not download Real-ESRGAN: {e}")
+    if not exe:
+        raise RuntimeError("Real-ESRGAN was not found after download")
+    r = subprocess.run([str(exe), "-i", str(before), "-o", str(after), "-n", "realesr-animevideov3", "-s", "2"],
+                       cwd=exe.parent, capture_output=True, text=True, errors="replace", timeout=120)
+    if r.returncode != 0 or not after.exists():
+        tail = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
+        raise RuntimeError(f"Real-ESRGAN could not run on this PC ({tail or 'exit ' + str(r.returncode)})")
+    return before, after
+
+
 _NVENC: Optional[bool] = None
 
 

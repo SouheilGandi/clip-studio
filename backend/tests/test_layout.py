@@ -163,3 +163,38 @@ def test_framing_endpoint_and_campaign_layout(tmp_path, sample_video, monkeypatc
                                    "pip": {"shape": "rounded", "pos": "tr", "size": 0.38}, "upscale": False}
         other = client.get(f"/clips/{clips[1]['id']}/look").json()["layout"]
         assert other["mode"] == "blur" and other["bg"] == "black" and other["frame"] is None
+
+
+def test_upscale_before_after_preview(tmp_path, sample_video, monkeypatch):
+    import os
+    from conftest import FAKE_SEGS
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
+                        '[{"start": 1, "end": 5, "title": "", "score": 50}]')
+    # a stand-in for Real-ESRGAN: doubles the picture with ffmpeg (-i in -o out ...)
+    fake = tmp_path / "fake-esrgan"
+    fake.write_text('#!/bin/sh\nffmpeg -y -loglevel error -i "$2" -vf scale=iw*2:ih*2 "$4"\n')
+    os.chmod(fake, 0o755)
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "encoder": "x264", "mode": "center",
+                                                 "captions": False, "title": False}})
+        jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
+        clip = _wait_clips(client, jid)[0]
+        monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: None)
+        r = client.post(f"/clips/{clip['id']}/upscale-preview", json={"t": 2.0, "win": [0.3, 0, 0.3, 1]})
+        assert r.status_code == 409 and "Real-ESRGAN" in r.json()["detail"]
+        monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: fake)
+        r = client.post(f"/clips/{clip['id']}/upscale-preview", json={"t": 2.0, "win": [0.3, 0, 0.3, 1]})
+        assert r.status_code == 200, r.text
+        sizes = {}
+        for name in ("before", "after"):
+            g = client.get(f"/clips/{clip['id']}/upscale-preview/{name}.png")
+            assert g.status_code == 200
+            p = tmp_path / f"{name}.png"
+            p.write_bytes(g.content)
+            sizes[name] = engine.reframe.probe_size(p)
+        assert sizes["before"] == (384, 720) and sizes["after"] == (768, 1440)
+        assert client.get(f"/clips/{clip['id']}/upscale-preview/settings.json").status_code == 404
