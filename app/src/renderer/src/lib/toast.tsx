@@ -33,7 +33,7 @@ export function Toaster() {
   return (
     <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[360px] flex-col gap-2">
       {list.map((t) => (
-        <div key={t.id} className={cn('pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-panel px-3.5 py-3 text-sm shadow-2xl',
+        <div key={t.id} className={cn('pointer-events-auto flex items-start gap-2.5 cs-in rounded-2xl border bg-panel-2 px-4 py-3 text-sm shadow-[0_20px_50px_rgba(0,0,0,0.5)]',
           t.tone === 'bad' ? 'border-bad/40' : 'border-line')}>
           {t.tone === 'good' ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-good" />
             : t.tone === 'bad' ? <AlertTriangle size={16} className="mt-0.5 shrink-0 text-bad" />
