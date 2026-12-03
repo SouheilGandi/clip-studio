@@ -201,6 +201,12 @@ def clean_token(raw: str) -> str:
     return re.sub(r"\s+", "", t).strip('"\'')
 
 
+def _code(body: bytes) -> str:
+    """" (190)" when Meta says the text isn't a valid token (OAuthException 190)."""
+    err = _json(body).get("error") if body else None
+    return " (190)" if isinstance(err, dict) and err.get("code") == 190 else ""
+
+
 def _other(graph: str) -> str:
     return FB_GRAPH if graph == IG_GRAPH else IG_GRAPH
 
@@ -254,7 +260,7 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
     if st < 300:
         add([p.get("instagram_business_account") for p in _json(body).get("data", [])])
     else:
-        errors.append(_error_text(st, body))
+        errors.append(_error_text(st, body) + _code(body))
     # accounts owned by / shared with the business portfolio (system users, Unified login)
     st, _h, body = http("GET", f"{FB_GRAPH}/me/businesses", params={
         "fields": f"instagram_business_accounts{ig},owned_instagram_accounts{ig}", "limit": "50", "access_token": token})
@@ -263,11 +269,26 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
             for edge in ("instagram_business_accounts", "owned_instagram_accounts"):
                 add((b.get(edge) or {}).get("data"))
     else:
-        errors.append(_error_text(st, body))
-    if not found and errors and len(errors) == 2 and all("token" in e.lower() for e in errors):
+        errors.append(_error_text(st, body) + _code(body))
+    if not found and errors and len(errors) == 2 and all("token" in e.lower() or "(190)" in e for e in errors):
         raise SocialError(errors[0])
     if found:
         return list(found.values())
+    # Unified login user tokens may lack pages_show_list / business_management: the Instagram
+    # accounts they were granted are listed in the token's own scopes (debug_token target_ids)
+    st, _h, body = http("GET", f"{FB_GRAPH}/debug_token", params={"input_token": token, "access_token": token})
+    if st < 300:
+        ids: list[str] = []
+        for sc in (_json(body).get("data") or {}).get("granular_scopes") or []:
+            if str(sc.get("scope", "")).startswith("instagram_"):
+                ids += [str(t) for t in sc.get("target_ids") or [] if str(t) not in ids]
+        for i in ids:
+            st2, _h2, b2 = http("GET", f"{FB_GRAPH}/{i}", params={"fields": "id,username", "access_token": token})
+            d = _json(b2) if st2 < 300 else {}
+            if d.get("username"):
+                found.setdefault(i, {"ig_user_id": i, "username": d["username"], "graph": FB_GRAPH})
+        if found:
+            return list(found.values())
     # Instagram user tokens from Unified login answer /me with the Instagram account itself
     st, _h, body = http("GET", f"{FB_GRAPH}/me", params={"fields": "id,username,name", "access_token": token})
     me = _json(body) if st < 300 else {}
