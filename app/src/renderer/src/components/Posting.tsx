@@ -268,7 +268,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
   const [platform, setPlatform] = useState<Platform>('youtube')
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<{ id: number; name: string } | null>(null)
-  const [tokenFor, setTokenFor] = useState<{ id: number; token: string } | null>(null)
+  const [tokenFor, setTokenFor] = useState<{ id: number; token: string; igId?: string } | null>(null)
   const [google, setGoogle] = useState<{ id: string; secret: string } | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
   const refresh = () => setN((x) => x + 1)
@@ -302,7 +302,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
     if (!tokenFor?.token.trim()) return
     setBusy(tokenFor.id)
     try {
-      const a = await api.instagramToken(tokenFor.id, tokenFor.token.trim())
+      const a = await api.instagramToken(tokenFor.id, tokenFor.token.trim(), (tokenFor.igId ?? '').replace(/\D/g, ''))
       toast(a.connected_count && a.connected_count > 1
         ? `${a.connected_count} Instagram accounts connected with this token: they post Reels by themselves now`
         : `${a.name} connected: it posts Reels by itself now`)
@@ -362,6 +362,9 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
                 <div className="mt-2 flex gap-2 pl-[108px]">
                   <Input autoFocus type="password" className="h-8" placeholder="Paste the token from your Meta app (see the guide below)"
                     value={tokenFor.token} onChange={(e) => setTokenFor({ ...tokenFor, token: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveToken()} />
+                  <Input className="h-8 w-56 shrink-0" placeholder="Instagram account ID (optional)"
+                    title="Only if the token alone doesn't work: the number shown next to the account on Meta's 'Generate access tokens' step"
+                    value={tokenFor.igId ?? ''} onChange={(e) => setTokenFor({ ...tokenFor, igId: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveToken()} />
                   <Button size="sm" variant="primary" disabled={busy === a.id || !tokenFor.token.trim()} onClick={saveToken}>
                     {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Connect
                   </Button>
