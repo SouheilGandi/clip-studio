@@ -34,9 +34,13 @@ class FakeNet:
             if len(self.uploaded) < total:
                 return 308, {"range": f"bytes=0-{len(self.uploaded) - 1}"}, b""
             return ok({"id": "vid123"})
+        if url.startswith(social.FB_GRAPH) and str((params or {}).get("access_token", "")).startswith("That"):
+            return 400, {}, json.dumps({"error": {"message": "Expected 1 '.' in the input", "code": 190}}).encode()
+        if url.startswith(social.IG_GRAPH) and str((params or {}).get("access_token", "")).startswith("That"):
+            return 400, {}, json.dumps({"error": {"message": "Cannot parse access token", "code": 190}}).encode()
         if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
             return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
-        if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"].startswith(("EAAunified", "EAAempty")):
+        if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"].startswith(("EAAunified", "EAAempty", "EAAscoped")):
             return ok({"data": []})
         if url.endswith("/me/accounts"):
             assert url.startswith(social.FB_GRAPH)
@@ -44,6 +48,17 @@ class FakeNet:
         if url.endswith("/me/businesses"):
             return ok({"data": [{"id": "biz", "instagram_business_accounts": {"data": [
                 {"id": "1789", "username": "clipcircuittv"}, {"id": "2000", "username": "clutchmoments2026"}]}}]})
+        if url == f"{social.FB_GRAPH}/debug_token":
+            if params["input_token"].startswith("EAAscoped"):
+                return ok({"data": {"granular_scopes": [
+                    {"scope": "instagram_basic", "target_ids": ["1789", "2000"]},
+                    {"scope": "instagram_content_publish", "target_ids": ["1789"]},
+                    {"scope": "ads_read"}]}})
+            return ok({"data": {"granular_scopes": []}})
+        if url == f"{social.FB_GRAPH}/1789":
+            return ok({"id": "1789", "username": "clipcircuittv"})
+        if url == f"{social.FB_GRAPH}/2000":
+            return ok({"id": "2000", "username": "clutchmoments2026"})
         if url == f"{social.FB_GRAPH}/me":
             if params["access_token"].startswith("EAAunified"):
                 return ok({"id": "2000", "username": "clutchmoments2026"})
@@ -240,3 +255,21 @@ def test_unified_instagram_user_token(tmp_path, monkeypatch):
         raise AssertionError("should fail")
     except social.SocialError as e:
         assert "Some Page" in str(e)
+
+
+def test_text_that_is_not_a_token_is_called_invalid(monkeypatch):
+    monkeypatch.setattr(social, "http", FakeNet())
+    try:
+        social.instagram_accounts("That token didn't work: something")
+        raise AssertionError("should fail")
+    except social.SocialError as e:
+        assert "can't reach" not in str(e)
+
+
+def test_token_without_page_permissions_finds_accounts_from_its_scopes(monkeypatch):
+    """Unified login token with instagram_* granted but no pages_show_list: no Pages visible,
+    the granted Instagram accounts come from debug_token's target_ids."""
+    monkeypatch.setattr(social, "http", FakeNet())
+    got = social.instagram_accounts("EAAscopedtokenxxxxxxxxxxx")
+    assert {a["username"] for a in got} == {"clipcircuittv", "clutchmoments2026"}
+    assert all(a["graph"] == social.FB_GRAPH for a in got)
