@@ -38,9 +38,13 @@ export function whenText(t: number): string {
   return `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`
 }
 
-/** Opens the posting windows for posts, one after another. */
-export async function openPosters(posts: Post[]) {
+/** Posts now: accounts connected by API post by themselves, the others open the posting window. */
+export async function openPosters(posts: Post[], api?: Api) {
   for (const p of posts) {
+    if (p.auto) {
+      if (api && p.status !== 'posting') await api.publishPost(p.id).catch((e) => toast.error(e))
+      continue
+    }
     const r = await window.desktop.openPoster(p.id)
     if (!r.ok) toast.error(r.error ?? 'Could not open the posting window')
   }
@@ -75,6 +79,7 @@ function AccountPicker({ accounts, picked, onChange }: { accounts: Account[]; pi
                     className={cn('flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs cursor-pointer',
                       picked.has(a.id) ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')}>
                     {picked.has(a.id) && <Check size={11} />} {a.name}
+                    {a.connected && <span className="text-[10px] text-good" title="Posts by itself through the official API">auto</span>}
                   </button>
                 ))}
               </div>
@@ -111,7 +116,9 @@ export function PostDialog({ api, clipIds, campaignId, onClose }: {
     try {
       const made = await api.addPosts(clipIds, [...picked], now)
       if (now) {
-        await openPosters(made)
+        const auto = made.filter((p) => p.auto)
+        if (auto.length) toast(`Posting to ${auto.map((p) => PLATFORM_LABEL[p.platform]).join(', ')} by itself. You'll see the links in the Posts tab.`)
+        await openPosters(made.filter((p) => !p.auto))
       } else {
         const first = made.reduce((m, p) => Math.min(m, p.due_at), Infinity)
         toast(made.length
@@ -144,7 +151,7 @@ export function PostDialog({ api, clipIds, campaignId, onClose }: {
           </div>
           <p className="text-xs text-muted">
             <b className="text-ink">Add to queue</b> spreads the posts over your posting times (one clip never goes out on two accounts at the same time).
-            {clipIds.length === 1 && <> <b className="text-ink">Post now</b> opens each upload page with the video and caption filled in: you press Post.</>}
+            {clipIds.length === 1 && <> <b className="text-ink">Post now</b> posts right away. Accounts marked <span className="text-good">auto</span> post by themselves; the others open the upload page with the video and caption filled in, and you press Post.</>}
           </p>
         </div>
         <div className="flex justify-end gap-2 border-t border-line px-5 py-3">
@@ -154,7 +161,7 @@ export function PostDialog({ api, clipIds, campaignId, onClose }: {
           </Button>
           {clipIds.length === 1 && (
             <Button size="sm" variant="primary" disabled={!n || !!busy} onClick={() => go(true)}>
-              {busy === 'now' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />} Post now{n > 1 ? ` (${n} windows)` : ''}
+              {busy === 'now' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />} Post now
             </Button>
           )}
         </div>
@@ -169,8 +176,12 @@ export function PostRow({ api, post, showClip = false, onChanged }: { api: Api; 
   const due = post.status === 'scheduled' && post.due_at <= Date.now() / 1000
   useEffect(() => setLink(post.url ?? ''), [post.url])
   const act = (fn: () => Promise<unknown>) => fn().then(() => onChanged?.()).catch((e) => toast.error(e))
+  const when = post.status === 'posted' ? `posted ${post.posted_at ? whenText(post.posted_at).toLowerCase() : ''}`
+    : post.status === 'posting' ? 'posting…' : post.status === 'failed' ? 'failed'
+      : post.status === 'skipped' ? 'skipped' : due ? (post.auto ? 'posting soon' : 'due now') : whenText(post.due_at)
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-line bg-panel-2/40 px-3 py-2">
+    <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-panel-2/40 px-3 py-2',
+      post.status === 'failed' ? 'border-bad/40' : 'border-line')}>
       {showClip && (
         <img src={api.thumbUrl(post.clip_id)} className="h-12 w-[27px] shrink-0 rounded object-cover bg-black" alt="" />
       )}
@@ -178,11 +189,12 @@ export function PostRow({ api, post, showClip = false, onChanged }: { api: Api; 
         {showClip && <div className="truncate text-sm">{post.clip_title || 'Clip'} <span className="text-xs text-muted">{post.campaign_name ? `· ${post.campaign_name}` : ''}</span></div>}
         <div className="flex min-w-0 items-center gap-2">
           <PlatformTag platform={post.platform} name={post.account_name} />
-          <span className={cn('text-xs', due ? 'font-medium text-warn' : 'text-muted')}>
-            {post.status === 'posted' ? `posted ${post.posted_at ? whenText(post.posted_at).toLowerCase() : ''}`
-              : post.status === 'skipped' ? 'skipped' : due ? 'due now' : whenText(post.due_at)}
+          {post.auto && post.status === 'scheduled' && <span className="text-[10px] text-good" title="Posts by itself through the official API">auto</span>}
+          <span className={cn('flex items-center gap-1 text-xs', post.status === 'failed' ? 'font-medium text-bad' : due && !post.auto ? 'font-medium text-warn' : 'text-muted')}>
+            {post.status === 'posting' && <Loader2 size={11} className="animate-spin" />}{when}
           </span>
         </div>
+        {post.status === 'failed' && post.error && <div className="mt-0.5 text-[11px] text-bad/90">{post.error}</div>}
       </div>
       {post.status === 'posted' ? (
         <div className="flex w-full items-center gap-1.5 sm:w-auto">
@@ -191,13 +203,15 @@ export function PostRow({ api, post, showClip = false, onChanged }: { api: Api; 
           {post.url && <Button size="sm" variant="ghost" title="Copy link" onClick={() => { navigator.clipboard.writeText(post.url!); toast('Link copied') }}><Link2 size={13} /></Button>}
           {post.url && <Button size="sm" variant="ghost" title="Open" onClick={() => window.open(post.url!, '_blank')}><ExternalLink size={13} /></Button>}
         </div>
-      ) : post.status === 'scheduled' ? (
+      ) : post.status === 'scheduled' || post.status === 'failed' ? (
         <div className="flex items-center gap-1">
-          <Button size="sm" variant={due ? 'primary' : 'secondary'} onClick={() => openPosters([post])}><Send size={13} /> Post now</Button>
-          <Button size="sm" variant="ghost" title="Mark as posted (posted it some other way)" onClick={() => act(() => api.editPost(post.id, { status: 'posted' }))}><Check size={13} /></Button>
+          <Button size="sm" variant={due || post.status === 'failed' ? 'primary' : 'secondary'} onClick={() => act(() => openPosters([post], api))}>
+            <Send size={13} /> {post.status === 'failed' ? 'Retry' : 'Post now'}
+          </Button>
+          {!post.auto && <Button size="sm" variant="ghost" title="Mark as posted (posted it some other way)" onClick={() => act(() => api.editPost(post.id, { status: 'posted' }))}><Check size={13} /></Button>}
           <Button size="sm" variant="ghost" title="Remove from the queue" onClick={() => act(() => api.deletePost(post.id))}><Trash2 size={13} /></Button>
         </div>
-      ) : (
+      ) : post.status === 'posting' ? null : (
         <Button size="sm" variant="ghost" onClick={() => act(() => api.deletePost(post.id))}><Trash2 size={13} /></Button>
       )}
     </div>
@@ -210,6 +224,12 @@ export function ClipPosts({ api, clipId, campaignId, tick, canPost }: { api: Api
   const [dialog, setDialog] = useState(false)
   const load = () => { api.posts({ clip_id: clipId }).then(setPosts).catch(() => {}) }
   useEffect(load, [api, clipId, tick, dialog]) // eslint-disable-line react-hooks/exhaustive-deps
+  // automatic posts in progress: check again until they finish
+  useEffect(() => {
+    if (!posts.some((p) => p.status === 'posting' || (p.auto && p.status === 'scheduled' && p.due_at <= Date.now() / 1000))) return
+    const t = setTimeout(load, 3000)
+    return () => clearTimeout(t)
+  }, [posts]) // eslint-disable-line react-hooks/exhaustive-deps
   // the posting window was closed (posted or not): show the new state
   useEffect(() => { window.addEventListener('focus', load); return () => window.removeEventListener('focus', load) }) // eslint-disable-line react-hooks/exhaustive-deps
   return (
@@ -226,14 +246,68 @@ export function ClipPosts({ api, clipId, campaignId, tick, canPost }: { api: Api
   )
 }
 
-/** Settings: your social accounts, each with its own saved login. */
+/** One-time setup steps, shown folded under the accounts. */
+function Guide({ title, steps }: { title: string; steps: React.ReactNode[] }) {
+  return (
+    <details className="rounded-lg border border-line px-3 py-2 text-xs">
+      <summary className="cursor-pointer select-none font-medium text-ink">{title}</summary>
+      <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-muted">{steps.map((x, i) => <li key={i}>{x}</li>)}</ol>
+    </details>
+  )
+}
+
+const ext = (url: string) => (e: React.MouseEvent) => { e.preventDefault(); window.open(url, '_blank') }
+const A = ({ href, children }: { href: string; children: React.ReactNode }) =>
+  <a href={href} onClick={ext(href)} className="text-accent underline">{children}</a>
+
+/** Settings: your social accounts. YouTube and Instagram post by themselves through the
+ *  official APIs once connected; TikTok uses the posting window with its own saved login. */
 export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
   const [n, setN] = useState(0)
   const accounts = useAccounts(api, tick + n)
-  const [platform, setPlatform] = useState<Platform>('tiktok')
+  const [platform, setPlatform] = useState<Platform>('youtube')
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<{ id: number; name: string } | null>(null)
+  const [tokenFor, setTokenFor] = useState<{ id: number; token: string } | null>(null)
+  const [google, setGoogle] = useState<{ id: string; secret: string } | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
   const refresh = () => setN((x) => x + 1)
+
+  useEffect(() => { api.settings().then((s) => setGoogle({ id: s.youtube_client_id ?? '', secret: s.youtube_client_secret ?? '' })).catch(() => {}) }, [api])
+
+  async function saveGoogle() {
+    if (!google) return
+    try {
+      const s = await api.saveSettings({ youtube_client_id: google.id.trim(), youtube_client_secret: google.secret.trim() })
+      setGoogle({ id: s.youtube_client_id, secret: s.youtube_client_secret })
+      toast('Google client saved')
+    } catch (e) { toast.error(e) }
+  }
+
+  async function connect(a: Account) {
+    if (a.platform === 'youtube') {
+      try {
+        const { url } = await api.youtubeConnectUrl(a.id)
+        window.open(url, '_blank') // your normal browser: Google refuses sign-in inside apps
+        toast('Sign in with Google in your browser, allow Clip Studio, then come back here.')
+      } catch (e) { toast.error(e) }
+    } else if (a.platform === 'instagram') {
+      setTokenFor({ id: a.id, token: '' })
+    } else {
+      window.desktop.openLogin(a)
+    }
+  }
+
+  async function saveToken() {
+    if (!tokenFor?.token.trim()) return
+    setBusy(tokenFor.id)
+    try {
+      const a = await api.instagramToken(tokenFor.id, tokenFor.token.trim())
+      toast(`${a.name} connected: it posts Reels by itself now`)
+      setTokenFor(null)
+      refresh()
+    } catch (e) { toast.error(e) } finally { setBusy(null) }
+  }
 
   async function add() {
     if (!name.trim()) return
@@ -241,8 +315,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
       const a = await api.addAccount(platform, name.trim())
       setName('')
       refresh()
-      window.desktop.openLogin(a)
-      toast(`Log in to ${a.name} in the window that opened. It's remembered after that.`)
+      connect(a)
     } catch (e) {
       toast.error(e)
     }
@@ -253,24 +326,46 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
       <CardHeader><CardTitle>Social accounts</CardTitle></CardHeader>
       <CardBody className="space-y-4">
         <p className="text-xs text-muted">
-          Each account keeps its own login inside Clip Studio, like a separate browser profile: you log in once on the platform's own page,
-          and the app never sees your password. Create the accounts themselves on the platforms first.
+          <b className="text-ink">YouTube</b> and <b className="text-ink">Instagram</b> post by themselves through the platforms' official APIs, like clipping websites:
+          connect each account once. <b className="text-ink">TikTok</b> only allows public API posts for apps it has reviewed, so for now it opens the upload page with the
+          video and caption filled in and you press Post (log in there with email or phone, not "Continue with Google").
         </p>
         <div className="space-y-2">
           {accounts?.map((a) => (
-            <div key={a.id} className="flex items-center gap-3 rounded-lg bg-panel-2 px-3 py-2">
-              <span className={cn('h-2 w-2 rounded-full', PLATFORM_DOT[a.platform])} />
-              <span className="w-20 text-xs text-muted">{PLATFORM_LABEL[a.platform]}</span>
-              {editing?.id === a.id ? (
-                <Input autoFocus className="h-8 flex-1" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                  onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditing(null) }}
-                  onBlur={async () => { if (editing.name.trim() && editing.name !== a.name) await api.renameAccount(a.id, editing.name.trim()).catch(toast.error); setEditing(null); refresh() }} />
-              ) : (
-                <button className="flex-1 truncate text-left text-sm cursor-text" title="Click to rename" onClick={() => setEditing({ id: a.id, name: a.name })}>{a.name}</button>
+            <div key={a.id} className="rounded-lg bg-panel-2 px-3 py-2">
+              <div className="flex items-center gap-3">
+                <span className={cn('h-2 w-2 rounded-full', PLATFORM_DOT[a.platform])} />
+                <span className="w-20 text-xs text-muted">{PLATFORM_LABEL[a.platform]}</span>
+                {editing?.id === a.id ? (
+                  <Input autoFocus className="h-8 flex-1" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                    onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditing(null) }}
+                    onBlur={async () => { if (editing.name.trim() && editing.name !== a.name) await api.renameAccount(a.id, editing.name.trim()).catch(toast.error); setEditing(null); refresh() }} />
+                ) : (
+                  <button className="flex-1 truncate text-left text-sm cursor-text" title="Click to rename" onClick={() => setEditing({ id: a.id, name: a.name })}>{a.name}</button>
+                )}
+                {a.connected ? (
+                  <>
+                    <span className="flex items-center gap-1 text-xs text-good"><Check size={12} /> Posts by itself</span>
+                    <Button size="sm" variant="ghost" onClick={async () => { await api.disconnectAccount(a.id).catch(toast.error); refresh() }}>Disconnect</Button>
+                  </>
+                ) : a.api_available ? (
+                  <Button size="sm" variant="primary" onClick={() => connect(a)}><Link2 size={13} /> {a.platform === 'youtube' ? 'Connect with Google' : 'Connect (paste token)'}</Button>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => window.desktop.openLogin(a)}><LogIn size={13} /> Log in / check</Button>
+                )}
+                <Button size="sm" variant="danger" title="Remove (its queued posts go too, posted links stay)"
+                  onClick={async () => { await api.deleteAccount(a.id).catch(toast.error); refresh() }}><Trash2 size={13} /></Button>
+              </div>
+              {tokenFor?.id === a.id && (
+                <div className="mt-2 flex gap-2 pl-[108px]">
+                  <Input autoFocus type="password" className="h-8" placeholder="Paste the access token from Meta's dashboard (see the guide below)"
+                    value={tokenFor.token} onChange={(e) => setTokenFor({ ...tokenFor, token: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveToken()} />
+                  <Button size="sm" variant="primary" disabled={busy === a.id || !tokenFor.token.trim()} onClick={saveToken}>
+                    {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Connect
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setTokenFor(null)}>Cancel</Button>
+                </div>
               )}
-              <Button size="sm" variant="ghost" onClick={() => window.desktop.openLogin(a)}><LogIn size={13} /> Log in / check</Button>
-              <Button size="sm" variant="danger" title="Remove (its queued posts go too, posted links stay)"
-                onClick={async () => { await api.deleteAccount(a.id).catch(toast.error); refresh() }}><Trash2 size={13} /></Button>
             </div>
           ))}
           {accounts && !accounts.length && <p className="text-sm text-muted">No accounts yet.</p>}
@@ -279,8 +374,34 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
           <Select className="w-44" value={platform} onChange={(e) => setPlatform(e.target.value as Platform)}>
             {PLATFORMS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </Select>
-          <Input placeholder="Name, e.g. @mypage" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
-          <Button onClick={add} disabled={!name.trim()}><Plus size={16} /> Add and log in</Button>
+          <Input placeholder="Name, e.g. @mypage (filled in when you connect)" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
+          <Button onClick={add} disabled={!name.trim()}><Plus size={16} /> Add</Button>
+        </div>
+
+        <div className="space-y-2 border-t border-line pt-4">
+          <Label hint="Your own free Google app, needed once so Clip Studio can upload to your channels. Stored only on this computer.">Google client for YouTube</Label>
+          {google && (
+            <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
+              <Input placeholder="Client ID (…apps.googleusercontent.com)" value={google.id} onChange={(e) => setGoogle({ ...google, id: e.target.value })} />
+              <Input type="password" placeholder="Client secret" value={google.secret} onChange={(e) => setGoogle({ ...google, secret: e.target.value })} />
+              <Button onClick={saveGoogle}>Save</Button>
+            </div>
+          )}
+          <Guide title="How to get the Google client ID (once, about 5 minutes)" steps={[
+            <>Open <A href="https://console.cloud.google.com/projectcreate">Google Cloud: new project</A>, name it "Clip Studio", create.</>,
+            <>Turn on <A href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">YouTube Data API v3</A> (Enable).</>,
+            <>Open <A href="https://console.cloud.google.com/auth/overview">Google Auth Platform</A> → Get started: app name "Clip Studio", your email, audience <b>External</b>, finish.</>,
+            <>In <b>Audience</b>, press <b>Publish app</b> (otherwise Google disconnects you every 7 days). Google shows an "unverified app" warning when you sign in: that's normal for your own app, click Advanced → Continue.</>,
+            <>In <b>Clients</b> → Create client → type <b>Desktop app</b> → name "Clip Studio" → Create. Copy the Client ID and Client secret into the boxes above and Save.</>,
+            <>Add your YouTube account above and press <b>Connect with Google</b>. Pick the channel's Google account and allow access.</>
+          ]} />
+          <Guide title="How to get an Instagram token (once per account, about 5 minutes)" steps={[
+            <>Your Instagram must be a Business or Creator account (yours are Business: good).</>,
+            <>Open <A href="https://developers.facebook.com/apps/creation/">Meta for Developers: create app</A> → use case <b>Manage messaging & content on Instagram</b> → name "Clip Studio" → create (no business portfolio needed).</>,
+            <>In the app: <b>Instagram</b> → <b>API setup with Instagram login</b> → section "Generate access tokens" → <b>Add account</b> and log in with the Instagram account. Do it for each of your accounts.</>,
+            <>Press <b>Generate token</b> next to the account, tick "I understand", copy the token.</>,
+            <>Back here, press <b>Connect (paste token)</b> on that Instagram account and paste it. The app renews it by itself before it runs out.</>
+          ]} />
         </div>
       </CardBody>
     </Card>

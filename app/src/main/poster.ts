@@ -75,8 +75,9 @@ window.__cs = window.__cs || (() => {
       title: []
     },
     instagram: {
-      file: ['form[enctype] input[type=file]', 'input[type=file][accept*="video"]', 'input[type=file]'],
-      caption: ['div[aria-label^="Write a caption"][contenteditable="true"]', 'div[role="dialog"] [contenteditable="true"][role="textbox"]'],
+      // only the picker inside the "Create" dialog (the page also has image-only pickers, e.g. profile photo)
+      file: ['div[role="dialog"] input[type=file][accept*="video"]', 'div[role="dialog"] input[type=file]'],
+      caption: ['div[role="dialog"] div[contenteditable="true"][role="textbox"]', 'div[aria-label^="Write a caption"][contenteditable="true"]', 'div[aria-label^="Écrivez une légende"][contenteditable="true"]'],
       title: []
     },
     youtube: {
@@ -100,10 +101,11 @@ window.__cs = window.__cs || (() => {
     igCreate: () => {
       const dlgInput = document.querySelector('div[role="dialog"] input[type=file]')
       if (dlgInput) return 'open'
-      const svg = document.querySelector('svg[aria-label="New post"], svg[aria-label="Create"]')
+      // English and French labels (the page follows the account's language)
+      const svg = document.querySelector('svg[aria-label="New post"], svg[aria-label="Create"], svg[aria-label="Nouvelle publication"], svg[aria-label="Créer"]')
       const btn = svg && svg.closest('a,[role="link"],[role="button"],div[tabindex]')
       const post = Array.from(document.querySelectorAll('a,[role="link"],[role="button"],div[tabindex] span'))
-        .find((e) => visible(e) && /^\\s*Post\\s*$/.test(e.textContent || '') && !e.closest('div[role="dialog"]'))
+        .find((e) => visible(e) && /^\\s*(Post|Publication)\\s*$/.test(e.textContent || '') && !e.closest('div[role="dialog"]'))
       if (post) { (post.closest('a,[role="link"],[role="button"],div[tabindex]') || post).click(); return 'menu' }
       if (btn) { btn.click(); return 'create' }
       return 'none'
@@ -273,9 +275,13 @@ async function step(p: Poster): Promise<void> {
     }
 
     if (!p.attached) {
-      if (plat === 'instagram' && p.igStep < 8) {
-        const r = await evaluate<string>(p, '__cs.igCreate()')
-        if (r !== 'open') { p.igStep++; sendState(p, 'Opening Create > Post…'); }
+      if (plat === 'instagram') {
+        const r = p.igStep < 8 ? await evaluate<string>(p, '__cs.igCreate()') : 'none'
+        if (r !== 'open') {
+          p.igStep++
+          sendState(p, p.igStep < 8 ? 'Opening Create > Post…' : 'Click Create > Post on the page, the video is attached right after.', p.igStep < 8 ? '' : 'warn')
+          return // attach only once the Create dialog is open
+        }
       }
       try {
         if (await attachFile(p)) {
@@ -355,6 +361,9 @@ export async function openPoster(postId: number): Promise<{ ok: boolean; error?:
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
   if (!prep.account) return { ok: false, error: 'This post\'s account was removed. Delete the post or queue it on another account.' }
+  if (prep.post.platform === 'youtube') {
+    return { ok: false, error: 'Connect this YouTube account in Settings → Social accounts (Google blocks sign-in inside apps). Then it posts by itself.' }
+  }
   const win = new BrowserWindow({
     width: 1280, height: 900, minWidth: 900, minHeight: 600, icon: icon(), autoHideMenuBar: true, backgroundColor: '#12151c',
     title: `Post to ${prep.platform_name}: ${prep.account.name}`,

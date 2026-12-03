@@ -25,13 +25,15 @@ Python backend (FastAPI, conda env "clip")
   1. **Claude** through the Claude Code CLI (`claude -p --output-format json`), signed in with your Claude plan, so no extra cost. It shares your plan's usage limits.
   2. **Gemini Flash** with a free AI Studio key. If a model says "high demand", the next model is tried.
   The prompt is also saved as `transcript_for_claude.txt` in every video folder for manual copy-paste.
-- **Posting (assisted):** add your accounts in Settings → Social accounts (each keeps its own login
-  inside the app, like a browser profile). Post a clip now or add it to the queue: posts are spread over
-  your posting times (one clip per account per time, the same clip never on two accounts at once).
-  When one is due you get a Windows notification; it opens the platform's upload page with the clip
-  attached and the caption typed in, and **you press Post**. The post link is spotted (or pasted) and
-  kept, and the Posts tab copies all links of a campaign for submission. Closing the window keeps the
-  app in the tray, and it starts with Windows (both can be changed in Settings / the tray menu).
+- **Posting:** add your accounts in Settings → Social accounts. **YouTube** (YouTube Data API, connect once
+  in your normal browser with your own free Google client) and **Instagram** (Instagram API, Business/Creator
+  accounts, token from your own Meta app) post by themselves through the official APIs, like clipping websites.
+  **TikTok** only allows public API posts for reviewed apps, so it opens the upload page in a window with its own
+  saved login, attaches the clip and types the caption, and you press Post. Post now or add to the queue: posts
+  are spread over your posting times (one clip per account per time, never the same clip on two accounts at once).
+  Windows notifications tell you when a TikTok post is due and when automatic posts went out (or failed, with Retry).
+  The Posts tab copies all post links of a campaign for submission. Closing the window keeps the app in the tray,
+  and it starts with Windows.
 - **Files:** each video gets `work\<id>_<title>\` with `source.mp4`, `transcript.json`, `picks.json`
   and `clips\NN_title.mp4`. Settings live in `%APPDATA%\ClipStudio\settings.json` (the Gemini key stays there, never in this repo).
 

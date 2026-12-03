@@ -22,7 +22,7 @@ export function PostsView({ api, campaigns, tick }: { api: Api; campaigns: Campa
   const shown = useMemo(() => (posts ?? []).filter((p) =>
     filter === 'all' ? true : filter === 'none' ? p.campaign_id == null : p.campaign_id === filter), [posts, filter])
   const now = Date.now() / 1000
-  const due = shown.filter((p) => p.status === 'scheduled' && p.due_at <= now)
+  const due = shown.filter((p) => (p.status === 'scheduled' && p.due_at <= now) || p.status === 'posting' || p.status === 'failed')
   const upcoming = shown.filter((p) => p.status === 'scheduled' && p.due_at > now)
   const posted = shown.filter((p) => p.status === 'posted').sort((a, b) => (b.posted_at ?? 0) - (a.posted_at ?? 0))
   const days = useMemo(() => {
@@ -68,8 +68,8 @@ export function PostsView({ api, campaigns, tick }: { api: Api; campaigns: Campa
       {due.length > 0 && (
         <section className="space-y-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-warn">Due now · {due.length}</h2>
-            <Button size="sm" variant="primary" className="ml-auto" onClick={() => openPosters(due.slice(0, 3))}
+            <h2 className="text-sm font-semibold text-warn">Now · {due.length}</h2>
+            <Button size="sm" variant="primary" className="ml-auto" onClick={() => openPosters(due.filter((p) => p.status !== 'posting').slice(0, 3), api)}
               title="Opens up to 3 posting windows at once"><Send size={13} /> Post {Math.min(3, due.length)} now</Button>
           </div>
           {due.map((p) => <PostRow key={p.id} api={api} post={p} showClip />)}
