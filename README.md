@@ -25,6 +25,15 @@ Python backend (FastAPI, conda env "clip")
   1. **Claude** through the Claude Code CLI (`claude -p --output-format json`), signed in with your Claude plan, so no extra cost. It shares your plan's usage limits.
   2. **Gemini Flash** with a free AI Studio key. If a model says "high demand", the next model is tried.
   The prompt is also saved as `transcript_for_claude.txt` in every video folder for manual copy-paste.
+- **Smart picking** (Settings → Clip picking, default): free viewer signals are marked on the transcript
+  (YouTube "most replayed", Twitch chat spikes when Twitch allows it, loud moments in the audio; cached in
+  `signals.json`). A fast model (`claude_scan_model`, sonnet) scouts 15-minute parts in parallel for ~20
+  candidates, the strongest model (`claude_final_model`, opus) ranks them, marks a scorecard (hook, payoff,
+  no context needed, emotion, broad appeal, campaign rules) and quotes the exact first/last words, which are
+  snapped to word timestamps. A critic pass drops weak picks. Approvals, rejections, trims and clips you add
+  in a campaign are fed back as taste examples. Every stage degrades (classic picker as last resort);
+  `pick_report.json` says what happened. Compare both pickers on past projects with
+  `python -m clipstudio.compare [project ids]` (run in `backend`, writes a report to `<data>\compare\`).
 - **Posting:** add your accounts in Settings → Social accounts. **YouTube** (YouTube Data API, connect once
   in your normal browser with your own free Google client) and **Instagram** (Instagram API, Business/Creator
   accounts, token from your own Meta app) post by themselves through the official APIs, like clipping websites.

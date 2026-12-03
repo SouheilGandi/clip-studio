@@ -79,18 +79,19 @@ def test_add_own_clip_from_timeline(done_job):
 
 def test_pick_more_avoids_existing_ranges(done_job, monkeypatch):
     client, jid = done_job
-    seen = {}
+    seen = {"prompt": ""}
 
     def fake(prompt, s):
-        seen["prompt"] = prompt
+        seen["prompt"] += prompt
         return '[{"start": 1, "end": 4.5, "title": "Overlap"}, {"start": 6, "end": 11, "title": "Fresh"}]'
 
     monkeypatch.setattr(router.PROVIDERS["claude"], "complete", fake)
+    client.put("/settings", json={"picker": "smart"})  # scan + rank + critic, all answered by `fake`
     assert client.post(f"/jobs/{jid}/pick-more", json={"count": 2}).status_code == 200
     job = _wait(lambda: (j := client.get(f"/jobs/{jid}").json())["status"] == "done"
                 and len(j["clips"]) == 2 and all(c["status"] == "ready" for c in j["clips"]) and j)
     assert [c["title"] for c in job["clips"]] == ["First", "Fresh"]
-    assert "0.5-5.0" in seen["prompt"]
+    assert "0.5-5.0" in seen["prompt"] and "You are scouting" in seen["prompt"]
     assert "more clips added" in job["message"]
 
 

@@ -85,6 +85,9 @@ def defaults() -> dict:
         "ai_order": ["claude", "gemini"],
         "claude_path": "",           # empty = find `claude` on PATH
         "claude_model": "",          # empty = Claude Code default
+        "picker": "smart",           # smart (signals + two passes + scorecard + critic) | classic (one prompt)
+        "claude_scan_model": "sonnet",  # fast model that skims 15-min chunks for candidates
+        "claude_final_model": "opus",   # strongest model that ranks, sets exact boundaries and critiques
         "gemini_api_key": "",
         "gemini_models": list(DEFAULT_MODELS),
         "ai_timeout_s": 600,

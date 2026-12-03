@@ -1,0 +1,116 @@
+"""Compare the classic and smart pickers on videos you already processed (changes nothing).
+
+    python -m clipstudio.compare            # the 3 latest projects that have a transcript
+    python -m clipstudio.compare 12 15      # these project ids
+
+Writes a Markdown report to <data folder>/compare/ and prints its path.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import engine
+from .ai import build_prompt, learn, pick_clips, picker, signals
+from .campaigns import apply_campaign
+from .db import DB
+from .settings import Settings, app_home
+
+
+def _clean_edges(words: list[dict], s: float, e: float) -> tuple[bool, bool]:
+    """(starts at a sentence start, ends at a sentence end)."""
+    inside = [i for i, w in enumerate(words) if w["s"] >= s - 0.05 and w["e"] <= e + 0.05]
+    if not inside:
+        return False, False
+    a, b = inside[0], inside[-1]
+    start_ok = a == 0 or picker._sentence_end(words[a - 1]["w"]) or words[a]["s"] - words[a - 1]["e"] > 0.7
+    end_ok = picker._sentence_end(words[b]["w"]) or b + 1 == len(words) or words[b + 1]["s"] - words[b]["e"] > 0.7
+    return start_ok, end_ok
+
+
+def _rows(picks: list[dict], words: list[dict]) -> tuple[list[str], dict]:
+    out, starts, ends = [], 0, 0
+    for i, p in enumerate(picks, 1):
+        text = picker.clip_text(words, p["start"], p["end"]).split()
+        so, eo = _clean_edges(words, p["start"], p["end"])
+        starts += so
+        ends += eo
+        out.append(f"{i}. **{p.get('title') or '-'}** · {engine.fmt_ts(p['start'])}-{engine.fmt_ts(p['end'])} "
+                   f"({p['end'] - p['start']:.0f}s) · score {p.get('score')}  \n"
+                   f"   start {'clean' if so else 'MID-SENTENCE'}: \"{' '.join(text[:12])}...\"  \n"
+                   f"   end {'clean' if eo else 'CUT OFF'}: \"...{' '.join(text[-10:])}\"  \n"
+                   f"   why: {p.get('why', '')}")
+        sc = p.get("scorecard") or {}
+        if sc.get("marks"):
+            out.append("   marks: " + ", ".join(f"{k} {v}" for k, v in sc["marks"].items()) +
+                       (f" · signals {sc['signals']}" if sc.get("signals") else "") +
+                       (f" · critic: {sc['critic']}" if sc.get("critic") else ""))
+    n = max(1, len(picks))
+    return out, {"clips": len(picks), "clean_starts": f"{starts}/{len(picks)}", "clean_ends": f"{ends}/{len(picks)}",
+                 "avg_len": round(sum(p["end"] - p["start"] for p in picks) / n)}
+
+
+def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
+    workdir = Path(job["workdir"])
+    segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
+    duration = job.get("duration") or segs[-1]["e"]
+    s = settings.get()
+    opts = {**s, **(job.get("options") or {})}
+    campaign = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+    opts, _render, guidance = apply_campaign(opts, dict(s["render"]), campaign, set(job.get("options") or {}))
+    n, mn, mx = int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"])
+    words = picker.all_words(segs)
+    lines = [f"## {job.get('title') or job['source']} (project {job['id']}, {engine.fmt_ts(duration)})", ""]
+
+    log(f"[{job['id']}] classic picker")
+    t0 = time.time()
+    try:
+        classic, prov = pick_clips(build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration), n, mn, mx,
+                                                guidance=guidance), opts)
+        rows, stats = _rows(classic, words)
+        lines += [f"### Classic (one prompt, {prov}, {time.time() - t0:.0f}s) · {stats}", "", *rows, ""]
+    except Exception as e:
+        lines += [f"### Classic failed: {e}", ""]
+
+    log(f"[{job['id']}] smart picker")
+    t0 = time.time()
+    try:
+        src = next(workdir.glob("source.*"), None)
+        sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration)
+        taste = learn.prompt_block(learn.summarize(db.feedback_clips(job.get("campaign_id"), exclude_job=job["id"])))
+        smart, prov, report = picker.pick(segs, duration, opts, n, mn, mx, [], guidance, sig, taste, log)
+        rows, stats = _rows(smart, words)
+        lines += [f"### Smart ({prov}, {time.time() - t0:.0f}s) · {stats}", "",
+                  f"signals found: {report.get('signals') or 'none'} · candidates: {report.get('candidates')} · "
+                  f"ranking: {report.get('final')} · critic dropped: {report.get('dropped', report.get('critic'))} · "
+                  f"taste examples: {'yes' if taste else 'none yet'}", "", *rows, ""]
+    except Exception as e:
+        lines += [f"### Smart failed: {e}", ""]
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> Path:
+    home = app_home()
+    db, settings = DB(home / "clipstudio.db"), Settings(home / "settings.json")
+    if argv:
+        jobs = [db.job(int(a)) for a in argv]
+    else:
+        jobs = sorted((j for j in db.jobs() if j.get("workdir") and (Path(j["workdir"]) / "transcript.json").exists()),
+                      key=lambda j: -j["id"])[:3]
+    jobs = [j for j in jobs if j and j.get("workdir") and (Path(j["workdir"]) / "transcript.json").exists()]
+    if not jobs:
+        raise SystemExit("no processed projects with a transcript found")
+    parts = [f"# Classic vs smart clip picking ({time.strftime('%Y-%m-%d %H:%M')})", ""]
+    for j in jobs:
+        parts.append(compare_job(db, settings, j))
+    out = home / "compare" / f"compare_{time.strftime('%Y%m%d_%H%M%S')}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(parts), encoding="utf-8")
+    print(out)
+    return out
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

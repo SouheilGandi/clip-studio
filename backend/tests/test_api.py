@@ -28,7 +28,7 @@ def test_full_job_local_file(tmp_path, sample_video, monkeypatch):
     with TestClient(app) as client:
         client.put("/settings", json={"work_dir": str(tmp_path / "work"),
                                       "render": {"preset": "ultrafast", "mode": "center"},
-                                      "gemini_api_key": "secret-key-1234"})
+                                      "gemini_api_key": "secret-key-1234", "picker": "classic"})
         s = client.get("/settings").json()
         assert s["gemini_api_key"].endswith("1234") and "secret" not in s["gemini_api_key"]
         with client.websocket_connect("/ws") as ws:

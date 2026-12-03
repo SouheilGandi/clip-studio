@@ -5,6 +5,7 @@ import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { PostDialog } from '@/components/Posting'
+import { Scorecard } from '@/components/Scorecard'
 
 export type GridTab = 'review' | 'approved' | 'rejected' | 'all'
 
@@ -56,9 +57,14 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
             </div>
           )}
           {clip.score != null && (
-            <span className={cn('absolute left-2 top-2 rounded-md px-1.5 py-0.5 text-xs font-bold tabular-nums shadow', scoreTone(clip.score))}>
+            <span className={cn('peer absolute left-2 top-2 rounded-md px-1.5 py-0.5 text-xs font-bold tabular-nums shadow', scoreTone(clip.score))}>
               {clip.score}
             </span>
+          )}
+          {clip.scorecard && (
+            <div className="pointer-events-none absolute inset-x-2 top-9 z-10 rounded-lg border border-line bg-panel/95 p-2 text-ink opacity-0 shadow-lg transition-opacity peer-hover:opacity-100">
+              <Scorecard card={clip.scorecard} compact />
+            </div>
           )}
           <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] tabular-nums text-white">
             {fmtTime(clip.end - clip.start)}
