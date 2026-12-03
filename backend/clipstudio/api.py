@@ -4,21 +4,23 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import posting, styles
+from . import posting, social, styles
+from .publisher import Publisher, connected
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -134,6 +136,10 @@ class NewPosts(BaseModel):
     now: bool = False                # post right away instead of the next free slots
 
 
+class InstagramToken(BaseModel):
+    token: str = Field(min_length=20, max_length=2000)  # from Meta's developer dashboard
+
+
 class PostEdit(BaseModel):
     status: str | None = None        # scheduled | posted | skipped
     url: str | None = None
@@ -165,11 +171,36 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         hub.bind(asyncio.get_running_loop())
         if start_queue:
             queue.start()
+            publisher.start()
         yield
+        publisher.stop()
         queue.shutdown()
+
+    def _prepare(pid: int) -> dict:
+        """The up-to-date clip file (edited clips are rebuilt first) and the texts for a post,
+        written by the AI if the clip has none yet."""
+        p = db.post(pid)
+        if not p:
+            raise KeyError("post not found")
+        c = db.clip(p["clip_id"])
+        queue.render_changed([c["id"]])
+        if not (c.get("post") or {}).get(p["platform"] if p["platform"] != "youtube" else "youtube_title"):
+            try:
+                queue.write_posts(c["job_id"], [c["id"]], only_missing=True)
+            except (KeyError, ValueError):
+                pass  # posting still works, the caption just starts with the hook title
+        c = db.clip(p["clip_id"])
+        if not c.get("path") or not Path(c["path"]).exists():
+            raise ValueError("the clip's video file is missing, open the clip and export it again")
+        return {"post": p, "clip": c, "file": str(Path(c["path"]).resolve()),
+                **posting.caption_for(p["platform"], c.get("post"), c.get("title") or "")}
+
+    publisher = Publisher(db, settings, hub, _prepare)
+    oauth_pending: dict[str, dict] = {}  # state -> {account_id, verifier, redirect}
 
     app = FastAPI(title="Clip Studio backend", version=__version__, lifespan=lifespan)
     app.state.db, app.state.settings, app.state.queue, app.state.hub = db, settings, queue, hub
+    app.state.publisher = publisher
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
     @app.get("/health")
@@ -582,8 +613,82 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     # ------------------------------------------------------------- posting
     def _account_out(a: dict) -> dict:
-        return {**a, "login_url": posting.LOGIN_URLS.get(a["platform"], ""),
+        """Never sends tokens to the app."""
+        out = {k: v for k, v in a.items() if k != "auth"}
+        return {**out, "connected": connected(a), "mode": "api" if connected(a) else "window",
+                "api_available": a["platform"] in ("youtube", "instagram"),
+                "login_url": posting.LOGIN_URLS.get(a["platform"], ""),
                 "upload_url": posting.UPLOAD_URLS.get(a["platform"], "")}
+
+    def _post_out(p: dict | None) -> dict | None:
+        if p is None:
+            return None
+        return {**p, "auto": connected(db.account(p["account_id"])) if p.get("account_id") else False}
+
+    @app.get("/oauth/youtube/start")
+    def youtube_start(account_id: int, request: Request):
+        """Google sign-in for a YouTube account, opened in your normal browser."""
+        acc = db.account(account_id)
+        if not acc or acc["platform"] != "youtube":
+            raise HTTPException(404, "YouTube account not found")
+        s = settings.get()
+        if not s.get("youtube_client_id") or not s.get("youtube_client_secret"):
+            raise HTTPException(409, "Add your Google client ID and secret in Settings → Social accounts first")
+        port = request.url.port or 8765
+        redirect = f"http://127.0.0.1:{port}/oauth/youtube/callback"
+        verifier, challenge = social.pkce_pair()
+        state = secrets.token_urlsafe(24)
+        oauth_pending[state] = {"account_id": account_id, "verifier": verifier, "redirect": redirect, "t": time.time()}
+        return {"url": social.youtube_auth_url(s["youtube_client_id"], redirect, state, challenge)}
+
+    def _page(title: str, text: str, ok: bool) -> HTMLResponse:
+        color = "#22c55e" if ok else "#ef4444"
+        return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><title>{title}</title>
+<body style="background:#0b0d12;color:#e8eaf0;font-family:Segoe UI,system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0">
+<div style="max-width:440px;text-align:center"><h2 style="color:{color}">{title}</h2><p>{text}</p></div></body>""",
+                            status_code=200 if ok else 400)
+
+    @app.get("/oauth/youtube/callback")
+    def youtube_callback(state: str = "", code: str = "", error: str = ""):
+        pend = oauth_pending.pop(state, None)
+        if error or not pend or not code:
+            return _page("Not connected", f"Google said: {error or 'the sign-in link expired'}. Close this tab and try again from Clip Studio.", False)
+        s = settings.get()
+        try:
+            auth = social.youtube_exchange(s["youtube_client_id"], s["youtube_client_secret"], code,
+                                           pend["verifier"], pend["redirect"])
+            ch = social.youtube_channel(auth["access_token"])
+        except social.SocialError as e:
+            return _page("Not connected", str(e), False)
+        db.set_account_auth(pend["account_id"], auth, ch)
+        if ch.get("channel_title"):
+            db.rename_account(pend["account_id"], ch["handle"] or ch["channel_title"])
+        hub.publish({"type": "posts"})
+        return _page("YouTube connected", f"Clip Studio can now post Shorts to <b>{ch.get('channel_title')}</b>. You can close this tab.", True)
+
+    @app.post("/accounts/{aid}/instagram-token")
+    def instagram_token(aid: int, body: InstagramToken):
+        acc = db.account(aid)
+        if not acc or acc["platform"] != "instagram":
+            raise HTTPException(404, "Instagram account not found")
+        tok = body.token.strip()
+        try:
+            me = social.instagram_me(tok)
+        except social.SocialError as e:
+            raise HTTPException(400, f"That token didn't work: {e}")
+        db.set_account_auth(aid, {"access_token": tok, "ig_user_id": me["ig_user_id"], "refreshed_at": time.time()}, me)
+        if me.get("username"):
+            db.rename_account(aid, "@" + me["username"])
+        hub.publish({"type": "posts"})
+        return _account_out(db.account(aid))
+
+    @app.post("/accounts/{aid}/disconnect")
+    def disconnect_account(aid: int):
+        if not db.account(aid):
+            raise HTTPException(404, "account not found")
+        db.set_account_auth(aid, None, None)
+        hub.publish({"type": "posts"})
+        return _account_out(db.account(aid))
 
     @app.get("/accounts")
     def list_accounts():
@@ -667,20 +772,47 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
                     due = posting.next_slot(slots, now, taken, avoid)
                 out.append(db.add_post(cid, accounts[aid], due))
         hub.publish({"type": "posts"})
-        return [db.post(p) for p in out]
+        if body.now:  # accounts connected by API post by themselves right away
+            for pid in out:
+                if connected(accounts.get(db.post(pid)["account_id"])):
+                    publisher.publish_async(pid)
+        return [_post_out(db.post(p)) for p in out]
 
     @app.get("/posts")
     def list_posts(campaign_id: int | None = None, clip_id: int | None = None, status: str | None = None,
                    no_campaign: bool = False):
         _roll_missed()
-        return db.posts(campaign_id=campaign_id, clip_id=clip_id, status=status, any_campaign=not no_campaign)
+        return [_post_out(p) for p in db.posts(campaign_id=campaign_id, clip_id=clip_id, status=status,
+                                                 any_campaign=not no_campaign)]
 
     @app.get("/posts/due")
     def due_posts():
-        """Queued posts whose time has come (the desktop app notifies you about them)."""
+        """Queued posts whose time has come and that need you (posting window). Posts on
+        accounts connected by API go out by themselves."""
         _roll_missed()
         now = time.time()
-        return [p for p in db.posts(status="scheduled") if p["due_at"] <= now]
+        return [_post_out(p) for p in db.posts(status="scheduled")
+                if p["due_at"] <= now and not connected(db.account(p["account_id"]) if p["account_id"] else None)]
+
+    @app.get("/posts/updates")
+    def post_updates(since: float):
+        """Automatic posts that finished (posted or failed) since a time, for desktop notifications."""
+        return [_post_out(p) for p in db.posts() if p["status"] in ("posted", "failed")
+                and (p.get("updated_at") or 0) > since and p.get("account_id")
+                and connected(db.account(p["account_id"]))]
+
+    @app.post("/posts/{pid}/publish")
+    def publish_post(pid: int):
+        """Post now through the API (also: retry a failed post)."""
+        p = _post(pid)
+        if p["status"] == "posted":
+            raise HTTPException(409, "already posted")
+        if not connected(db.account(p["account_id"]) if p["account_id"] else None):
+            raise HTTPException(409, "this account isn't connected by API, use the posting window")
+        if p["status"] == "failed":
+            db.update_post(pid, status="scheduled", error=None)
+        publisher.publish_async(pid)
+        return _post_out(db.post(pid))
 
     def _post(pid: int) -> dict:
         p = db.post(pid)
@@ -705,7 +837,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if fields:
             db.update_post(pid, **fields)
         hub.publish({"type": "posts"})
-        return db.post(pid)
+        return _post_out(db.post(pid))
 
     @app.delete("/posts/{pid}")
     def delete_post(pid: int):
@@ -716,22 +848,14 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     @app.post("/posts/{pid}/prepare")
     def prepare_post(pid: int):
-        """Everything the posting window needs: the up-to-date video file (edited clips are
-        rebuilt first) and the text to type, written by the AI if the clip has none yet."""
+        """Everything the posting window needs: the up-to-date video file and the text to type."""
         p = _post(pid)
-        c = db.clip(p["clip_id"])
-        queue.render_changed([c["id"]])
-        if not (c.get("post") or {}).get(p["platform"] if p["platform"] != "youtube" else "youtube_title"):
-            try:
-                queue.write_posts(c["job_id"], [c["id"]], only_missing=True)
-            except (KeyError, ValueError):
-                pass  # posting still works, the caption box just starts with the hook title
-        c = db.clip(p["clip_id"])
-        if not c.get("path") or not Path(c["path"]).exists():
-            raise HTTPException(409, "the clip's video file is missing, open the clip and export it again")
+        try:
+            prep = _prepare(pid)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
         acc = db.account(p["account_id"]) if p.get("account_id") else None
-        return {"post": p, "file": str(Path(c["path"]).resolve()),
-                **posting.caption_for(p["platform"], c.get("post"), c.get("title") or ""),
+        return {"post": p, "file": prep["file"], "caption": prep["caption"], "title": prep["title"],
                 "upload_url": posting.UPLOAD_URLS[p["platform"]],
                 "link_pattern": posting.POST_LINK[p["platform"]].pattern,
                 "account": _account_out(acc) if acc else None,
