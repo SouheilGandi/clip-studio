@@ -209,7 +209,13 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         c = db.clip(p["clip_id"])
         if not c.get("path") or not Path(c["path"]).exists():
             raise ValueError("the clip's video file is missing, open the clip and export it again")
-        return {"post": p, "clip": c, "file": str(Path(c["path"]).resolve()),
+        file = Path(c["path"])
+        if p["platform"] == "x" and queue.x_headline(db.job(c["job_id"]) or {}):
+            try:
+                file = queue.x_version(c["id"])
+            except ValueError:
+                pass  # source already cleaned up: post the vertical clip
+        return {"post": p, "clip": c, "file": str(file.resolve()),
                 **posting.caption_for(p["platform"], c.get("post"), c.get("title") or "")}
 
     publisher = Publisher(db, settings, hub, _prepare)
@@ -347,6 +353,11 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         db.update_clip(cid, post=body.model_dump())
         hub.publish({"type": "clips", "job_id": c["job_id"]})
         return db.clip(cid)
+
+    @app.post("/clips/{cid}/x-version")
+    def x_version(cid: int):
+        """Make (or reuse) the 4:5 headline version of a clip for X. Returns its file path."""
+        return {"path": str(_guard(queue.x_version, cid).resolve())}
 
     @app.post("/jobs/{jid}/post-texts")
     def write_posts(jid: int, body: WritePosts):

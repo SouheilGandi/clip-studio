@@ -270,6 +270,13 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
               <Label>Hook title at the top</Label>
               <TriState value={rules.hook_title} onChange={(v) => set('hook_title', v)} yes="Show it" no="Not allowed" />
             </div>
+            <div className="col-span-2">
+              <Label hint="Used when a clip goes to an X account, and added to exports when the campaign posts to X">Clips on X</Label>
+              <Select value={rules.x_style ?? 'headline'} onChange={(e) => set('x_style', e.target.value as 'headline' | 'vertical')}>
+                <option value="headline">Headline post (4:5): hook title in a bar on top, whole video below</option>
+                <option value="vertical">Same vertical 9:16 clip as TikTok</option>
+              </Select>
+            </div>
           </div>
           <div>
             <Label hint="Told to the AI when it picks moments">What to clip</Label>
