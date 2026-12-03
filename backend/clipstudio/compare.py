@@ -8,7 +8,9 @@ Writes a Markdown report to <data folder>/compare/ and prints its path.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -93,7 +95,10 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
 
 def main(argv: list[str]) -> Path:
     home = app_home()
-    db, settings = DB(home / "clipstudio.db"), Settings(home / "settings.json")
+    # work on a copy, so the live database is never migrated or changed by a comparison
+    tmp = Path(tempfile.mkdtemp(prefix="clipstudio_compare_"))
+    shutil.copy2(home / "clipstudio.db", tmp / "clipstudio.db")
+    db, settings = DB(tmp / "clipstudio.db"), Settings(home / "settings.json")
     if argv:
         jobs = [db.job(int(a)) for a in argv]
     else:
