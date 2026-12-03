@@ -161,7 +161,15 @@ export interface CaptionStyle {
   progress_height: number
   cut_silence: boolean
   cut_fillers: boolean
+  motion: MotionMode
+  sfx: SfxName
+  sfx_volume: number
+  music: string
+  music_volume: number
+  music_duck: boolean
 }
+export type MotionMode = 'off' | 'subtle' | 'strong'
+export type SfxName = 'off' | 'whoosh' | 'impact' | 'pop'
 
 export interface CaptionLine { s: number; e: number; text: string; words?: { w: string; s: number; e: number }[] }
 
@@ -181,6 +189,8 @@ export interface ClipLayout {
   shots?: Record<string, { mode?: ShotMode; frame?: Frame }>
   pip?: { shape: 'rounded' | 'circle'; pos: 'tl' | 'tr' | 'bl' | 'br'; size: number }
   upscale?: boolean
+  /** zoom punch times (source seconds) set by hand; null / missing = automatic */
+  punches?: number[] | null
 }
 export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
@@ -213,6 +223,8 @@ export interface ClipLook {
   show_captions: boolean
   show_title: boolean
   logo: { pos: LogoPos; scale: number; opacity: number } | null
+  /** the background music file this clip uses (style.music resolved, "random" picks one per clip) */
+  music_file?: string | null
 }
 
 export interface StylePreset { id: string; label: string; style: CaptionStyle }
@@ -313,6 +325,12 @@ export class Api {
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
   addAssetData = (pngDataUrl: string) =>
     this.req<{ file: string }>('/assets/data', { method: 'POST', body: JSON.stringify({ png_base64: pngDataUrl }) })
+  punches = (clipId: number, mode: string, start: number, end: number) =>
+    this.req<{ punches: number[] }>(`/clips/${clipId}/punches`, { method: 'POST', body: JSON.stringify({ mode, start, end }) })
+  music = () => this.req<{ folder: string; files: string[] }>('/music')
+  addMusic = (path: string) => this.req<{ file: string }>('/music', { method: 'POST', body: JSON.stringify({ path }) })
+  musicUrl = (file: string) => `${this.base}/music/file/${encodeURIComponent(file)}`
+  sfxUrl = (name: string) => `${this.base}/sfx/${name}.wav`
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   setPost = (clipId: number, post: PostTexts) =>
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })

@@ -51,6 +51,16 @@ class ClipEdit(BaseModel):
     render: bool = False             # rebuild the video now (default: on export)
 
 
+class PunchRequest(BaseModel):
+    mode: str
+    start: float | None = None
+    end: float | None = None
+
+
+class MusicSource(BaseModel):
+    path: str
+
+
 class UpscalePreview(BaseModel):
     t: float                         # source seconds
     win: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])  # x, y, w, h fractions
@@ -414,6 +424,30 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.post("/clips/{cid}/apply-layout")
     def apply_layout(cid: int):
         return {"updated": _guard(queue.apply_layout_everywhere, cid)}
+
+    # motion & sound
+    @app.post("/clips/{cid}/punches")
+    def clip_punches(cid: int, body: PunchRequest):
+        """Automatic zoom punch times for the clip (or the range being edited)."""
+        return {"punches": _guard(queue.auto_punches, cid, body.mode, body.start, body.end)}
+
+    @app.get("/music")
+    def list_music():
+        return queue.music_list()
+
+    @app.post("/music")
+    def add_music(body: MusicSource):
+        return _guard(queue.add_music, body.path)
+
+    @app.get("/music/file/{name}")
+    def music_file(name: str):
+        from .motion import MUSIC_TYPES
+        p = _guard(queue.music_file, name)
+        return FileResponse(p, media_type=MUSIC_TYPES.get(p.suffix.lower(), "audio/mpeg"))
+
+    @app.get("/sfx/{name}.wav")
+    def sfx_file(name: str):
+        return FileResponse(_guard(queue.sfx_file, name), media_type="audio/wav")
 
     @app.post("/clips/{cid}/upscale-preview")
     def upscale_preview(cid: int, body: UpscalePreview):

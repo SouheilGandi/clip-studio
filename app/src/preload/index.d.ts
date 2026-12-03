@@ -14,7 +14,7 @@ declare global {
       setConfig: (cfg: Partial<AppConfig>) => Promise<AppConfig>
       openPath: (p: string) => Promise<string>
       openLog: () => Promise<string>
-      pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image') => Promise<string[]>
+      pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio') => Promise<string[]>
       pathForFile: (file: File) => string
       openPoster: (postId: number) => Promise<{ ok: boolean; error?: string }>
       openLogin: (account: { id: number; platform: string; name: string; login_url: string; upload_url: string }) => Promise<void>

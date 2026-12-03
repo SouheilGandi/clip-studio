@@ -14,7 +14,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import engine, reframe
+from . import engine, motion, reframe
 from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules
 from .ai import ask, build_prompt, pick_clips
@@ -38,6 +38,8 @@ class JobQueue:
         self.fonts = styles.fonts_dir(home) if home else None
         self.assets = (home / "assets") if home else Path("assets")
         self.tools = (home / "tools" / "realesrgan") if home else None
+        self.music = (home / "music") if home else Path("music")
+        self.sfx = (home / "sfx") if home else Path("sfx")
         self.settings = settings
         self.hub = hub
         self.gpu_lock = threading.Lock()
@@ -458,11 +460,13 @@ class JobQueue:
                   "seam": lay.get("seam") if lay.get("seam") is not None else render.seam,
                   "shots": lay.get("shots") or {}, "pip": {**{"shape": "rounded", "pos": "tr", "size": 0.38},
                                                          **(render.pip or {}), **(lay.get("pip") or {})},
-                  "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale)}
+                  "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale),
+                  "punches": lay.get("punches")}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
         return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")), "words": words,
+                "music_file": motion.pick_music(style.get("music", ""), self.music, cid),
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "source_height": (self.framing_size(job) or (0, 0))[1],
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
@@ -579,10 +583,11 @@ class JobQueue:
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
         an = self.framing(c, cancel, job)
+        style = self.style_for(c, job)
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
                            self._clip_render_opts(c, render_opts, an), cancel,
-                           style=self.style_for(c, job), captions=c.get("captions"), fonts=self.fonts,
-                           analysis=an, upscaler=self.tools)
+                           style=style, captions=c.get("captions"), fonts=self.fonts,
+                           analysis=an, upscaler=self.tools, **self._motion_args(c, style))
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -603,6 +608,70 @@ class JobQueue:
         if not thumb.exists() or thumb.stat().st_mtime < video.stat().st_mtime:
             engine.thumbnail(video, thumb)
         return thumb
+
+    # ------------------------------------------------------------- motion & sound
+    def auto_punches(self, cid: int, mode: str, start: float | None = None, end: float | None = None) -> list[float]:
+        """Zoom punch times picked from the clip's loud moments (cached per range and strength)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        if mode not in motion.ZOOM:
+            return []
+        job = self.db.job(c["job_id"]) or {}
+        workdir = Path(job["workdir"]) if job.get("workdir") else None
+        src = next(workdir.glob("source.*"), None) if workdir else None
+        if not src:
+            raise ValueError("source video not found")
+        _o, render, _g = self._options(job)
+        s = max(0.0, float(c["start"] if start is None else start) - render.pad)
+        e = float(c["end"] if end is None else end) + render.pad
+        cache = workdir / "motion" / f"{s:.2f}_{e:.2f}_{mode}.json"
+        if cache.exists():
+            return json.loads(cache.read_text(encoding="utf-8"))
+        segs = []
+        if (workdir / "transcript.json").exists():
+            segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
+        words = [w for seg in segs for w in seg.get("words", []) if w["e"] > s and w["s"] < e]
+        pts = motion.auto_punches(motion.loudness(src, s, e), s, e, words, mode)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(pts), encoding="utf-8")
+        return pts
+
+    def _motion_args(self, c: dict, style: dict) -> dict:
+        """Zoom punch times (the clip's own, else automatic) and music file for render_clip."""
+        punches = None
+        if style.get("motion", "off") in motion.ZOOM:
+            punches = (c.get("layout") or {}).get("punches")
+            if punches is None and c.get("id"):
+                try:
+                    punches = self.auto_punches(c["id"], style["motion"], c["start"], c["end"])
+                except Exception:
+                    traceback.print_exc()
+        song = motion.pick_music(style.get("music", ""), self.music, c.get("id") or 0)
+        return {"punches": punches, "music": (self.music / song) if song else None}
+
+    def music_list(self) -> dict:
+        self.music.mkdir(parents=True, exist_ok=True)
+        return {"folder": str(self.music), "files": motion.music_files(self.music)}
+
+    def add_music(self, path: str) -> dict:
+        src = Path(path.strip('"'))
+        if not src.is_file() or src.suffix.lower() not in motion.MUSIC_TYPES:
+            raise ValueError("pick an MP3, WAV, M4A, AAC, OGG or FLAC file")
+        self.music.mkdir(parents=True, exist_ok=True)
+        dest = self.music / src.name
+        if not dest.exists():
+            shutil.copy2(src, dest)
+        return {"file": dest.name}
+
+    def music_file(self, name: str) -> Path:
+        p = self.music / Path(name).name
+        if not p.is_file() or p.suffix.lower() not in motion.MUSIC_TYPES:
+            raise KeyError("music not found")
+        return p
+
+    def sfx_file(self, name: str) -> Path:
+        return motion.sfx_file(self.sfx, name)
 
     def upscale_preview(self, cid: int, t: float, win: list[float]) -> dict:
         """Before / after AI upscale of one moment of the clip (the part the layout shows)."""
@@ -853,8 +922,8 @@ class JobQueue:
                 self._set(jid, message=f"rendering clip {n} of {len(picks)}")
                 engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
                                    clips_dir / name, self._clip_render_opts(clip, render_opts, an), cancel,
-                                   style=self.style_for({"job_id": jid}, job), fonts=self.fonts, analysis=an,
-                                   upscaler=self.tools)
+                                   style=(st := self.style_for({"job_id": jid}, job)), fonts=self.fonts, analysis=an,
+                                   upscaler=self.tools, **self._motion_args(clip, st))
                 self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
             except engine.Cancelled:
                 self.db.update_clip(cid, status="pending")

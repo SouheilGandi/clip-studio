@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
-  Image as ImageIcon, LayoutPanelTop, Loader2, MessageSquareText, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
+  Image as ImageIcon, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
 } from 'lucide-react'
 import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Framing, Job, Overlay, Segment } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -14,14 +14,14 @@ import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PostPanel, RuleChecks } from '@/components/Publish'
 import { ClipPosts } from '@/components/Posting'
-import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
   start: number; end: number; title: string
   style: CaptionStyle; lines: CaptionLine[]; layout: ClipLayout; overlays: Overlay[]
 }
-type Tab = 'clip' | 'style' | 'captions' | 'layout' | 'images' | 'post'
+type Tab = 'clip' | 'style' | 'captions' | 'layout' | 'images' | 'motion' | 'post'
 
 const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'clip', label: 'Clip', icon: Scissors },
@@ -29,6 +29,7 @@ const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'captions', label: 'Captions', icon: Captions },
   { id: 'layout', label: 'Layout', icon: LayoutPanelTop },
   { id: 'images', label: 'Images', icon: ImageIcon },
+  { id: 'motion', label: 'Motion', icon: Music },
   { id: 'post', label: 'Post', icon: MessageSquareText }
 ]
 
@@ -327,6 +328,29 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     ? cutRanges(look.words, doc.start - look.pad, doc.end + look.pad, !!doc.style.cut_silence, !!doc.style.cut_fillers)
     : []), [doc, look])
   const cutLen = cuts.reduce((n, [a, b]) => n + b - a, 0)
+
+  // motion & sound: automatic zoom punches for the range on screen (unless set by hand), music files
+  const motionMode = doc?.style.motion ?? 'off'
+  const [autoPunches, setAutoPunches] = useState<number[]>([])
+  const [musicFiles, setMusicFiles] = useState<{ folder: string; files: string[] }>({ folder: '', files: [] })
+  const loadMusic = useCallback(() => { api.music().then(setMusicFiles).catch(() => {}) }, [api])
+  useEffect(() => { loadMusic() }, [loadMusic])
+  const rangeExact = doc ? `${doc.start.toFixed(2)}:${doc.end.toFixed(2)}` : ''
+  useEffect(() => {
+    if (!doc || motionMode === 'off') { setAutoPunches([]); return }
+    let stale = false
+    const t = setTimeout(() => {
+      api.punches(clipId, motionMode, doc.start, doc.end).then((r) => !stale && setAutoPunches(r.punches)).catch(() => {})
+    }, 400)
+    return () => { stale = true; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipId, motionMode, rangeExact])
+  const punches = doc?.layout.punches ?? autoPunches
+  const musicFile = doc ? pickMusic(doc.style.music ?? '', musicFiles.files, clipId) : null
+  const motion: MotionPreview | undefined = doc ? {
+    mode: motionMode, punches, sfx: doc.style.sfx ?? 'whoosh', sfxVolume: doc.style.sfx_volume ?? 60,
+    music: musicFile, musicVolume: doc.style.music_volume ?? 25, duck: doc.style.music_duck !== false
+  } : undefined
   const st = clip ? STATUS[clip.status] : null
   const canUndo = history.current.stack.length > 0
 
@@ -373,7 +397,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(340px,400px)_1fr] gap-5">
           {/* tools */}
           <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-panel">
-            <div className="grid shrink-0 grid-cols-6 border-b border-line">
+            <div className="grid shrink-0 grid-cols-7 border-b border-line">
               {TABS.map((t) => (
                 <button key={t.id} onClick={() => setTab(t.id)}
                   className={cn('flex flex-col items-center gap-1 py-2.5 text-[11px] cursor-pointer transition-colors',
@@ -474,6 +498,13 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}
                     onSelect={setSelOverlay} clipLength={doc.end - doc.start} />
                 )}
+                {tab === 'motion' && (
+                  <MotionPanel api={api} style={doc.style} onChange={changeStyle} punches={punches} auto={doc.layout.punches == null}
+                    onPunches={(p) => change({ layout: { ...doc.layout, punches: p } }, 'punches')}
+                    at={previewTime || doc.start} start={doc.start - look.pad}
+                    musicFiles={musicFiles} onMusicFiles={loadMusic} musicFile={musicFile}
+                    onApplyAll={applyEverywhere} applying={busy === 'apply'} />
+                )}
                 {tab === 'post' && <>
                   <ClipPosts api={api} clipId={clip.id} campaignId={job?.campaign_id ?? null} tick={tick} canPost={!!clip.path} />
                   <div className="border-t border-line" />
@@ -492,7 +523,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
-                  framing={framing} pickFace={pickFace && tab === 'layout'} onTime={setPreviewTime}
+                  framing={framing} pickFace={pickFace && tab === 'layout'} onTime={setPreviewTime} motion={motion}
                   onLayout={tab === 'images' ? undefined : (l) => {
                     change({ layout: l }, 'reframe')
                     if (pickFace && l.subject) { setPickFace(false); toast('Following that person.') }
