@@ -10,13 +10,13 @@ import json
 import shutil
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import engine, motion, reframe
 from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules, style_defaults
+from . import problems
 from .ai import ask, build_prompt, pick_clips
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
@@ -69,7 +69,7 @@ class JobQueue:
             try:
                 self.cleanup()
             except Exception:
-                traceback.print_exc()
+                problems.note_exception("cleanup")
             if self._stop.wait(3600):
                 return
 
@@ -234,7 +234,7 @@ class JobQueue:
                 try:
                     x_files[c["id"]] = self.x_version(c["id"])
                 except Exception:
-                    traceback.print_exc()
+                    problems.note_exception("x version")
         plats = {}
         for c, job in picked:
             camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
@@ -742,7 +742,7 @@ class JobQueue:
                 try:
                     punches = self.auto_punches(c["id"], style["motion"], c["start"], c["end"])
                 except Exception:
-                    traceback.print_exc()
+                    problems.note_exception("zoom punches")
         song = motion.pick_music(style.get("music", ""), self.music, c.get("id") or 0)
         return {"punches": punches, "music": (self.music / song) if song else None}
 
@@ -811,7 +811,7 @@ class JobQueue:
                 self._render_one(cid, status=c["status"] if c["status"] in ("approved", "rejected") else "ready")
                 n += 1
             except Exception as e:
-                traceback.print_exc()
+                problems.note_exception("export", clip_id=cid)
                 self.db.update_clip(cid, error=str(e)[:500])
         return n
 
@@ -822,7 +822,7 @@ class JobQueue:
         try:
             self._render_one(cid)
         except Exception as e:
-            traceback.print_exc()
+            problems.note_trace(clip_id=cid)
             self.db.update_clip(cid, status="failed", error=str(e)[:500])
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
 
@@ -865,7 +865,7 @@ class JobQueue:
         except engine.Cancelled:
             self._set(jid, status="done", message="pick more cancelled")
         except Exception as e:
-            traceback.print_exc()
+            problems.note_exception("pick more", job_id=jid)
             # the original clips are still fine, so keep the job usable and show why
             self._set(jid, status="done", message=f"pick more failed: {str(e)[:300]}")
         finally:
@@ -914,7 +914,7 @@ class JobQueue:
         except engine.Cancelled:
             self._set(jid, status="cancelled", message="cancelled")
         except Exception as e:  # keep the worker alive, show the error in the UI
-            traceback.print_exc()
+            problems.note_trace(job_id=jid)
             self._set(jid, status="failed", error=str(e)[:2000], message="failed")
         finally:
             with self._lock:

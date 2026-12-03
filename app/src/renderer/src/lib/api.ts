@@ -295,6 +295,16 @@ export interface ProviderStatus { name: string; available: boolean; detail: stri
 
 export const ACTIVE: JobStatus[] = ['downloading', 'transcribing', 'picking', 'rendering']
 
+/** Something that went wrong: a caught error (with traceback) or a failed video, clip or post. */
+export interface Problem {
+  kind: 'error' | 'video' | 'clip' | 'post'
+  time: number
+  source: string
+  message: string
+  detail: string
+  ref: { job_id?: number; clip_id?: number; post_id?: number }
+}
+
 export class Api {
   constructor(public base: string) {}
 
@@ -417,6 +427,10 @@ export class Api {
   instagramToken = (accountId: number, token: string, igUserId = '') =>
     this.req<Account & { connected_count?: number }>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token, ig_user_id: igUserId }) })
   disconnectAccount = (accountId: number) => this.req<Account>(`/accounts/${accountId}/disconnect`, { method: 'POST' })
+  problems = () => this.req<{ items: Problem[]; count: number; log_file: string }>('/problems')
+  clearProblems = () => this.req('/problems/clear', { method: 'POST' })
+  reportProblem = (message: string, detail = '', source = 'window') =>
+    this.req('/problems/report', { method: 'POST', body: JSON.stringify({ message: message.slice(0, 2000), detail: detail.slice(0, 20000), source }) })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }
