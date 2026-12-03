@@ -56,11 +56,12 @@ export interface CampaignRules {
   other_rules: string[]
 }
 
-export type Platform = 'tiktok' | 'instagram' | 'youtube'
+export type Platform = 'tiktok' | 'instagram' | 'youtube' | 'x'
 export const PLATFORMS: { id: Platform; label: string }[] = [
   { id: 'tiktok', label: 'TikTok' },
   { id: 'instagram', label: 'Instagram Reels' },
-  { id: 'youtube', label: 'YouTube Shorts' }
+  { id: 'youtube', label: 'YouTube Shorts' },
+  { id: 'x', label: 'X' }
 ]
 export interface Account {
   id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number
@@ -126,7 +127,7 @@ export interface Clip {
 }
 
 export interface RuleCheck { rule: string; ok: boolean; detail: string }
-export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string }
+export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string; x?: string }
 
 /** Best AI score first; clips without a score keep their original order at the end. */
 export function byScore(a: Clip, b: Clip) {

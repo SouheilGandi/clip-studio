@@ -79,6 +79,7 @@ class PostTexts(BaseModel):
     instagram: str = ""
     youtube_title: str = ""
     youtube: str = ""
+    x: str = ""
 
 
 class WritePosts(BaseModel):
@@ -777,7 +778,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.post("/accounts")
     def add_account(body: NewAccount):
         if body.platform not in posting.PLATFORMS:
-            raise HTTPException(400, "platform must be tiktok, instagram or youtube")
+            raise HTTPException(400, "platform must be tiktok, instagram, youtube or x")
         aid = db.add_account(body.platform, body.name.strip())
         hub.publish({"type": "posts"})
         return _account_out(db.account(aid))
@@ -935,7 +936,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         except ValueError as e:
             raise HTTPException(409, str(e))
         acc = db.account(p["account_id"]) if p.get("account_id") else None
+        clip = prep["clip"]
         return {"post": p, "file": prep["file"], "caption": prep["caption"], "title": prep["title"],
+                "note": posting.length_note(p["platform"], float(clip["end"]) - float(clip["start"])),
                 "upload_url": posting.UPLOAD_URLS[p["platform"]],
                 "link_pattern": posting.POST_LINK[p["platform"]].pattern,
                 "account": _account_out(acc) if acc else None,

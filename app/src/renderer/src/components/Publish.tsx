@@ -22,12 +22,13 @@ export function RuleChecks({ checks }: { checks?: RuleCheck[] }) {
   )
 }
 
-const EMPTY: PostTexts = { tiktok: '', instagram: '', youtube_title: '', youtube: '' }
+const EMPTY: PostTexts = { tiktok: '', instagram: '', youtube_title: '', youtube: '', x: '' }
 const FIELDS: { key: keyof PostTexts; label: string; rows: number }[] = [
   { key: 'tiktok', label: 'TikTok caption', rows: 2 },
   { key: 'instagram', label: 'Instagram Reels caption', rows: 3 },
   { key: 'youtube_title', label: 'YouTube Shorts title', rows: 1 },
-  { key: 'youtube', label: 'YouTube Shorts description', rows: 2 }
+  { key: 'youtube', label: 'YouTube Shorts description', rows: 2 },
+  { key: 'x', label: 'X post (max 280 characters)', rows: 2 }
 ]
 
 function CopyBtn({ text }: { text: string }) {
@@ -69,8 +70,13 @@ export function PostPanel({ api, clip }: { api: Api; clip: Clip }) {
       </div>
       {FIELDS.map((f) => (
         <div key={f.key}>
-          <div className="flex items-center justify-between"><Label>{f.label}</Label><CopyBtn text={post[f.key]} /></div>
-          <Textarea rows={f.rows} value={post[f.key]} onChange={(e) => setPost({ ...post, [f.key]: e.target.value })} />
+          <div className="flex items-center justify-between"><Label>{f.label}</Label>
+            <span className="flex items-center gap-3">
+              {f.key === 'x' && <span className={cn('text-[11px]', (post.x ?? '').length > 280 ? 'text-bad' : 'text-muted')}>{(post.x ?? '').length}/280</span>}
+              <CopyBtn text={post[f.key] ?? ''} />
+            </span></div>
+          <Textarea rows={f.rows} value={post[f.key] ?? ''} placeholder={f.key === 'x' && !post.x ? post.tiktok : undefined}
+            onChange={(e) => setPost({ ...post, [f.key]: e.target.value })} />
         </div>
       ))}
       {err && <p className="text-xs text-bad">{err}</p>}
