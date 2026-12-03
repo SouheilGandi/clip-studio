@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import motion, reframe, styles
+from . import emoji, motion, reframe, styles
 
 OUT_W, OUT_H = 1080, 1920
 
@@ -795,6 +795,23 @@ def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: C
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", out], cancel)
 
 
+def hook_emoji_spec(emojis: list[str], style: dict, png: Path, has_words: bool) -> Optional[dict]:
+    """Overlay spec for the hook title's emojis: a row centred just above the hook box (or in its
+    place when the title is only emojis), shown as long as the hook title."""
+    if not emojis:
+        return None
+    h = int(style["title_size"] * 1.35)
+    if emoji.render_row(emojis, h, png) is None:
+        return None
+    from PIL import Image
+    with Image.open(png) as im:
+        w = im.width
+    ty = int(OUT_H * style["title_position"] / 100)
+    y = max(24, ty - h - 18) if has_words else ty
+    return {"path": str(png), "w": w / OUT_W, "opacity": 1.0, "x": "(W-w)/2", "y": str(y),
+            "enable": f"between(t,0,{float(style['title_duration']):.2f})"}
+
+
 def with_watermark(ass: str, opts: RenderOptions, frame: tuple[int, int], style: Optional[dict] = None) -> str:
     """The .ass text with the campaign's text watermark added (when it has one)."""
     if not opts.watermark:
@@ -873,7 +890,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         bed = motion.bed_track(dur_out, style, pts, spoken, music)
         if bed is not None:
             motion.write_wav(out / bed_name, bed)
-        (out / ass_name).write_text(with_watermark(styles.build_ass(chunks, s, e, title if opts.title else "", style,
+        hook_emojis, hook_words = styles.split_hook(title) if opts.title else ([], "")
+        (out / ass_name).write_text(with_watermark(styles.build_ass(chunks, s, e, hook_words, style,
                                                                     opts.captions), opts, (OUT_W, OUT_H), style),
                                     encoding="utf-8")
         if opts.upscale and upscaler is not None:
@@ -913,6 +931,9 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark) else "null"
         final = out_path.name
         specs = image_specs(opts)
+        spec = hook_emoji_spec(hook_emojis, style, out / f"_{stem}_emoji.png", bool(hook_words))
+        if spec:
+            specs.append(spec)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
         zchain, top = motion.zoom_chain("base", pts, style.get("motion", "off"), fps, OUT_W, OUT_H)
         chain, top = image_chain(top, specs, 1)
@@ -938,6 +959,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
         (out / bed_name).unlink(missing_ok=True)
+        (out / f"_{stem}_emoji.png").unlink(missing_ok=True)
         for f in out.glob(f"{cmd_name[:-4]}*.txt"):
             f.unlink(missing_ok=True)
     return out_path
@@ -973,6 +995,7 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
     style = style or styles.resolve_style()
+    headline = styles.split_hook(headline)[1]  # the bar shows words only (no colour emojis in libass)
     s, e = max(0.0, start - opts.pad), end + opts.pad
     stem = out_path.stem
     tmp, ass_name = out / f"_{stem}_xcut.mp4", f"_{stem}_x.ass"

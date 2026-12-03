@@ -65,6 +65,12 @@ export interface CampaignRules {
   watermark_opacity?: number
   watermark_size?: number
   watermark_position?: 'bottom' | 'top'
+  /** hook titles start with 1-2 emojis + a short topic */
+  hook_emoji?: boolean | null
+  /** background music level the rules ask for, 0-100 (null = the style's) */
+  music_volume?: number | null
+  /** the rules ask for dynamic editing: zoom punches + sound effects by default */
+  dynamic?: boolean | null
 }
 
 export type Strictness = 'relaxed' | 'normal' | 'strict'
@@ -154,6 +160,8 @@ export interface PostTexts {
   off?: Platform[]
   /** strict platforms you allowed although the AI flagged the clip */
   allow?: Platform[]
+  /** other versions of each text written by the AI, to pick from */
+  alts?: Partial<Record<'tiktok' | 'instagram' | 'youtube_title' | 'x', string[]>>
 }
 
 /** Best AI score first; clips without a score keep their original order at the end. */

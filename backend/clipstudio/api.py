@@ -84,6 +84,7 @@ class PostTexts(BaseModel):
     sfw_reason: str = ""
     off: list[str] = Field(default_factory=list)    # platforms this clip does NOT go to
     allow: list[str] = Field(default_factory=list)  # strict platforms you allowed despite sfw = false
+    alts: dict[str, list[str]] = Field(default_factory=dict)  # other versions of each text, to pick from
 
 
 class KeyNames(BaseModel):

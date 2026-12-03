@@ -42,6 +42,30 @@ function CopyBtn({ text }: { text: string }) {
   )
 }
 
+type AltKey = 'tiktok' | 'instagram' | 'youtube_title' | 'x'
+const ALT_KEYS: string[] = ['tiktok', 'instagram', 'youtube_title', 'x']
+
+/** The AI's other versions of a text: picking one swaps it with the current text. */
+function AltPicker({ post, field, onPick }: { post: PostTexts; field: keyof PostTexts; onPick: (p: PostTexts) => void }) {
+  if (!ALT_KEYS.includes(field)) return null
+  const key = field as AltKey
+  const alts = post.alts?.[key] ?? []
+  if (!alts.length) return null
+  const cur = String(post[key] ?? '')
+  return (
+    <div className="mt-1.5 space-y-1">
+      <span className="text-[11px] text-muted">Other options (click to use):</span>
+      {alts.map((a, i) => (
+        <button key={i} title={a}
+          onClick={() => onPick({ ...post, [key]: a, alts: { ...post.alts, [key]: alts.map((x, j) => (j === i ? cur : x)).filter(Boolean) } })}
+          className="block w-full truncate rounded-md border border-line px-2 py-1 text-left text-[11px] text-muted hover:border-accent hover:text-ink cursor-pointer">
+          {i + 2}. {a}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** The people / show of a project: found by the AI, editable, used in post texts. */
 function KeyNames({ api, jobId, required }: { api: Api; jobId: number; required: boolean }) {
   const [names, setNames] = useState<string[] | null>(null)
@@ -191,6 +215,7 @@ export function PlatformsPanel({ api, clip, job, tick }: { api: Api; clip: Clip;
                     </span></div>
                   <Textarea rows={f.rows} value={v} placeholder={f.key === 'x' && !post.x ? post.tiktok : 'Write all with AI, or type it here'}
                     onChange={(e) => setPost({ ...post, [f.key]: e.target.value })} />
+                  <AltPicker post={post} field={f.key} onPick={setPost} />
                 </div>
               )
             })}
