@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import reframe, styles
+from . import motion, reframe, styles
 
 OUT_W, OUT_H = 1080, 1920
 
@@ -351,6 +351,8 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
             out["cam"] = {k: _unit(d["cam"].get(k, 0)) for k in ("x", "y", "w", "h")}
         if isinstance(d.get("frame"), dict):
             out["frame"] = frame(d["frame"])
+        if d.get("punches") is not None:
+            out["punches"] = motion.clean_punches(d["punches"])
         sub = d.get("subject")
         if isinstance(sub, dict) and sub.get("t") is not None:
             out["subject"] = {"t": round(float(sub["t"]), 2), "x": _unit(sub.get("x", 0.5)), "y": _unit(sub.get("y", 0.5))}
@@ -793,13 +795,15 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
                 fonts: Optional[Path] = None, analysis: Optional[dict] = None,
-                upscaler: Optional[Path] = None) -> Path:
+                upscaler: Optional[Path] = None, punches: Optional[list] = None,
+                music: Optional[Path] = None) -> Path:
     """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
 
     `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
     caption lines (None = automatic), `fonts` a folder of font files for libass, `analysis`
     the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing,
-    `upscaler` the folder for the Real-ESRGAN tool (opts.upscale)."""
+    `upscaler` the folder for the Real-ESRGAN tool (opts.upscale), `punches` the zoom punch
+    times (source seconds, style["motion"]) and `music` the background music file."""
     from dataclasses import replace
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
@@ -810,6 +814,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     tmp = out / f"_{stem}_cut.mp4"
     ass_name = f"_{stem}.ass"
     cmd_name = f"_{stem}_cam.txt"
+    bed_name = f"_{stem}_bed.wav"
     audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
     try:
@@ -844,6 +849,18 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
             e = s + sum(b - a for a, b in keeps)
             dur = e - s
+        # motion & sound on the clip's own timeline (after the clean-up cuts)
+        def inside(t: float) -> bool:
+            return s <= t <= e if keeps is None else any(a <= t <= b for a, b in keeps)
+        def local(t: float) -> float:
+            return (styles.remap_time(t, s, keeps) if keeps else t) - s
+        dur_out = e - s
+        pts = [local(p) for p in (punches or []) if inside(p)] if style.get("motion", "off") in motion.ZOOM else []
+        pts = [p for p in pts if 0 <= p < dur_out - 0.2]
+        spoken = [{"s": local(w["s"]), "e": local(w["e"])} for w in words if w["e"] > s and w["s"] < e]
+        bed = motion.bed_track(dur_out, style, pts, spoken, music)
+        if bed is not None:
+            motion.write_wav(out / bed_name, bed)
         (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
                                     encoding="utf-8")
         if opts.upscale and upscaler is not None:
@@ -884,11 +901,20 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         final = out_path.name
         specs = image_specs(opts)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
-        chain, top = image_chain("base", specs, 1)
+        zchain, top = motion.zoom_chain("base", pts, style.get("motion", "off"), fps, OUT_W, OUT_H)
+        chain, top = image_chain(top, specs, 1)
         pchain, top = progress_chain(top, style, dur)
-        graph = layout + "".join(";" + x for x in (chain, pchain) if x) + f";[{top}]{subs}[v]"
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
-               "-map", "[v]", "-map", "0:a?", "-shortest"]
+        graph = layout + "".join(";" + x for x in (zchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
+        amap = ["-map", "0:a?"]
+        extra = []
+        if bed is not None:
+            k = 1 + len(specs)
+            extra = ["-i", bed_name]
+            graph += (f";[0:a][{k}:a]amix=inputs=2:duration=first:dropout_transition=0,volume=2[aout]"
+                      if has_audio(tmp) else f";[{k}:a]anull[aout]")
+            amap = ["-map", "[aout]"]
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, *extra, "-filter_complex", graph,
+               "-map", "[v]", *amap, "-shortest"]
         try:
             _run([*cmd, *video_encoder(opts), *audio, final], cancel, cwd=out)
         except RuntimeError:
@@ -898,6 +924,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
+        (out / bed_name).unlink(missing_ok=True)
         for f in out.glob(f"{cmd_name[:-4]}*.txt"):
             f.unlink(missing_ok=True)
     return out_path
