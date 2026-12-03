@@ -178,6 +178,14 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
  * With onLayout: drag the picture to reframe it, scroll to zoom; in split screen the top drags
  * the webcam and the bottom the gameplay. With pickFace: click a face to follow that person.
  */
+const EMOJI = /(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\u20E3|[\u{1F3FB}-\u{1F3FF}]|\u200D\p{Extended_Pictographic}\uFE0F?)*)/gu
+
+/** The hook title's emojis and words (the export shows the emojis as a row above the words). */
+export function splitHook(title: string) {
+  const emojis = (title.match(EMOJI) ?? []).join('')
+  return { emojis, words: title.replace(EMOJI, '').replace(/\s+/g, ' ').trim() }
+}
+
 export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
   layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion }: {
   api: Api; jobId: number; campaignId: number | null; logoVersion?: number
@@ -392,6 +400,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const words = line ? wordsOf(line).filter((w) => !(style.cut_fillers && isFiller(w.w))) : []
   const active = words.findIndex((w, i) => t >= w.s && t < (words[i + 1]?.s ?? w.e + 0.15))
   const showTitle = look.show_title && title && t - s0 < style.title_duration
+  const hook = splitHook(title)
   const logo = look.logo && campaignId != null ? look.logo : null
 
   // captions on the seam in two-panel layouts, like the export
@@ -438,13 +447,20 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
             </span>
           </div>
         )}
-        {showTitle && (
+        {showTitle && hook.words && (
           <div className="pointer-events-none absolute inset-x-0 flex justify-center" style={{ top: (style.title_position / 100) * height }}>
             <span style={{
               fontFamily: `"${style.title_font}", sans-serif`, fontSize: style.title_size * k, color: style.title_color,
               background: style.title_bg, padding: `${10 * k}px ${18 * k}px`, maxWidth: (OUT_W - 160) * k, textAlign: 'center', lineHeight: 1.15
-            }}>{title}</span>
+            }}>{hook.words}</span>
           </div>
+        )}
+        {showTitle && hook.emojis && (
+          // the export draws the hook's emojis as a row just above the hook box
+          <div className="pointer-events-none absolute inset-x-0 flex justify-center" style={{
+            top: (hook.words ? Math.max(24, (style.title_position / 100) * OUT_H - style.title_size * 1.35 - 18) : (style.title_position / 100) * OUT_H) * k,
+            fontSize: style.title_size * 1.1 * k, lineHeight: `${style.title_size * 1.35 * k}px`, letterSpacing: style.title_size * 0.15 * k
+          }}>{hook.emojis}</div>
         )}
         {logo && (
           <img src={api.logoUrl(campaignId!, logoVersion)} alt="" className="pointer-events-none absolute"

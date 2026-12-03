@@ -15,7 +15,7 @@ from .campaigns import PLATFORMS, normalize_rules
 PLATFORM_NAMES = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube", "x": "X"}
 TEXT_KEYS = ("tiktok", "instagram", "youtube_title", "youtube", "x")
 # what the AI also says about each clip, kept next to the texts
-META_KEYS = ("sfw", "sfw_reason")
+META_KEYS = ("sfw", "sfw_reason", "alts")
 # what you set per clip in the app, kept when the AI writes the texts again
 USER_KEYS = ("off", "allow")
 
@@ -29,10 +29,13 @@ YouTube Shorts and X for a paid clipping campaign. For EACH clip below write:
 - "sfw": true if the clip itself (what is said and the topic) is safe for work on a strict platform
   like Instagram, false if it is sexual, crude, or otherwise likely to be limited there
 - "sfw_reason": a few words saying why when "sfw" is false, else ""
+- "alts": 2 OTHER versions of each of "tiktok", "instagram", "youtube_title" and "x", each with a
+  different hook angle (question, bold claim, curiosity...) and following the same rules
+  (same required tags, names and hashtags), as {{"tiktok": ["...", "..."], "instagram": [...], ...}}
 Write in {language}. Never use clickbait that the clip does not deliver.
 {rules}
 Reply with ONLY a JSON object mapping each clip id to its texts, like:
-{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "...", "x": "...", "sfw": true, "sfw_reason": ""}}}}
+{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "...", "x": "...", "sfw": true, "sfw_reason": "", "alts": {{"tiktok": ["...", "..."], "instagram": ["...", "..."], "youtube_title": ["...", "..."], "x": ["...", "..."]}}}}}}
 
 CLIPS:
 {clips}
@@ -41,6 +44,22 @@ CLIPS:
 
 def clip_text(segs, start: float, end: float) -> str:
     return " ".join(s["text"].strip() for s in segs if s["e"] > start and s["s"] < end).strip()
+
+
+ALT_KEYS = ("tiktok", "instagram", "youtube_title", "x")
+
+
+def clean_alts(d) -> dict:
+    """{text key: [up to 2 other versions]} of a clip's post texts."""
+    d = d if isinstance(d, dict) else {}
+    out = {}
+    for k in ALT_KEYS:
+        v = d.get(k)
+        v = [v] if isinstance(v, str) else v if isinstance(v, list) else []
+        alts = [str(x).strip()[:2200] for x in v if str(x).strip()][:2]
+        if alts:
+            out[k] = alts
+    return out
 
 
 def post_prompt(clips: list[dict], segs, rules: dict, language: str | None,
@@ -101,6 +120,7 @@ def parse_posts(raw: str, ids: list[int]) -> dict[int, dict]:
             out[cid]["sfw"] = None if sfw is None else (sfw if isinstance(sfw, bool)
                                                           else str(sfw).strip().lower() in ("true", "yes", "1"))
             out[cid]["sfw_reason"] = "" if out[cid]["sfw"] is not False else str(v.get("sfw_reason") or "").strip()[:200]
+            out[cid]["alts"] = clean_alts(v.get("alts"))
     if not out:
         raise ValueError("the AI answer had no post texts for these clips")
     return out
@@ -108,7 +128,7 @@ def parse_posts(raw: str, ids: list[int]) -> dict[int, dict]:
 
 TITLES_PROMPT = """Suggest 3 different hook titles for a short vertical clip (TikTok / Reels / Shorts).
 The title sits on top of the video in the first seconds and must make people stay.
-- max 7 words each, no hashtags, no emojis, no quotes around them
+- max 7 words each, no hashtags, {emojis}, no quotes around them
 - each one a different angle (curiosity, bold claim, question...)
 - never promise something the clip does not deliver
 Write in {language}.
@@ -151,7 +171,9 @@ def titles_prompt(clip: dict, segs, rules: dict, language: str | None) -> str:
     if r["banned"]:
         lines.append("Never mention: " + "; ".join(r["banned"]))
     lines += r["other_rules"][:6]
-    return TITLES_PROMPT.format(language=_lang(rules, language),
+    emojis = ("start with 1-2 emojis matching the topic, then a short topic (e.g. \"🦐⭐ Fitness routine\")"
+              if r["hook_emoji"] else "no emojis")
+    return TITLES_PROMPT.format(language=_lang(rules, language), emojis=emojis,
                                 rules=("Campaign rules: " + " | ".join(lines)) if lines else "",
                                 current=clip.get("title") or "-",
                                 text=clip_text(segs, clip["start"], clip["end"])[:2000] or "(no speech)")

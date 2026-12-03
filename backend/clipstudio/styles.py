@@ -49,7 +49,7 @@ DEFAULT_STYLE: dict = {
     "sfx": "whoosh",            # sound on each zoom punch: off | whoosh | impact | pop
     "sfx_volume": 60,           # 0-100
     "music": "",                # background music: "" none | "random" | a file in <home>/music
-    "music_volume": 25,         # 0-100
+    "music_volume": 20,         # 0-100 (about level 2 of 10: under the voices)
     "music_duck": True,         # music gets quieter while someone talks
 }
 
@@ -321,6 +321,39 @@ def remap_chunks(chunks: list[dict], start: float, keeps: list[tuple[float, floa
         text = c["text"] if len(kept) == len(ws) else " ".join(w["w"] for w in kept)
         out.append({"s": nw[0]["s"], "e": max(nw[-1]["e"], nw[0]["s"] + 0.05), "text": text, "words": nw})
     return out
+
+
+# ----------------------------------------------------------------- hook emojis
+# libass can't draw colour emojis, so the hook title's emojis are drawn as an image (emoji.py)
+# in a row above the hook box, and the box itself shows only the words.
+def _is_emoji_base(cp: int) -> bool:
+    return (0x1F000 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF or 0x2B00 <= cp <= 0x2BFF
+            or 0x2300 <= cp <= 0x23FF or cp in (0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D))
+
+
+def split_hook(title: str) -> tuple[list[str], str]:
+    """(emojis, words) of a hook title: "🦐⭐ Fitness" -> (["🦐", "⭐"], "Fitness")."""
+    emojis, rest, i, t = [], [], 0, title or ""
+    while i < len(t):
+        cp = ord(t[i])
+        if not _is_emoji_base(cp):
+            rest.append(t[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < len(t):
+            c = ord(t[j])
+            if c in (0xFE0F, 0x20E3) or 0x1F3FB <= c <= 0x1F3FF or 0xE0020 <= c <= 0xE007F:
+                j += 1
+            elif c == 0x200D and j + 1 < len(t):
+                j += 2
+            elif 0x1F1E6 <= cp <= 0x1F1FF and 0x1F1E6 <= c <= 0x1F1FF and j == i + 1:
+                j += 1  # flag: two regional letters
+            else:
+                break
+        emojis.append(t[i:j])
+        i = j
+    return emojis, re.sub(r"\s+", " ", "".join(rest)).strip()
 
 
 # ----------------------------------------------------------------- .ass output

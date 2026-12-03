@@ -397,6 +397,30 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
               <Label>Hook title at the top</Label>
               <TriState value={rules.hook_title} onChange={(v) => set('hook_title', v)} yes="Show it" no="Not allowed" />
             </div>
+            <div>
+              <Label hint="e.g. 🦐⭐ Fitness routine">Emoji hook</Label>
+              <TriState value={rules.hook_emoji ?? null} onChange={(v) => set('hook_emoji', v)} yes="Start hooks with 1-2 emojis" no="No emojis" />
+            </div>
+            <div>
+              <Label hint="Zoom punches + whoosh sounds by default">Dynamic editing</Label>
+              <TriState value={rules.dynamic ?? null} onChange={(v) => set('dynamic', v)} yes="Yes, make it dynamic" no="Keep it plain" />
+            </div>
+            <div className="col-span-2">
+              <Label hint="Tracks from your music folder, quieter while people talk">
+                Background music {rules.music_volume != null ? `· ${rules.music_volume}%` : ''}
+              </Label>
+              <div className="flex items-center gap-3">
+                <label className="flex shrink-0 items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" className="accent-[var(--color-accent)]" checked={rules.music_volume != null}
+                    onChange={(e) => set('music_volume', e.target.checked ? 20 : null)} /> Add music
+                </label>
+                {rules.music_volume != null && (
+                  <input type="range" min={5} max={60} value={rules.music_volume} className="w-full accent-[var(--color-accent)]"
+                    onChange={(e) => set('music_volume', Number(e.target.value))} />
+                )}
+                {rules.music_volume == null && <span className="text-xs text-muted">Rules don't say (each clip's Motion tab decides)</span>}
+              </div>
+            </div>
           </div>
           <div>
             <Label hint="Told to the AI when it picks moments">What to clip</Label>
