@@ -36,14 +36,20 @@ class FakeNet:
             return ok({"id": "vid123"})
         if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
             return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
+        if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"].startswith(("EAAunified", "EAAempty")):
+            return ok({"data": []})
         if url.endswith("/me/accounts"):
             assert url.startswith(social.FB_GRAPH)
             return ok({"data": [{"id": "page1"}]})  # a Page without Instagram
         if url.endswith("/me/businesses"):
             return ok({"data": [{"id": "biz", "instagram_business_accounts": {"data": [
                 {"id": "1789", "username": "clipcircuittv"}, {"id": "2000", "username": "clutchmoments2026"}]}}]})
+        if url == f"{social.FB_GRAPH}/me":
+            if params["access_token"].startswith("EAAunified"):
+                return ok({"id": "2000", "username": "clutchmoments2026"})
+            return ok({"id": "99", "name": "Some Page"})
         if url.endswith("/me"):
-            if params["access_token"] == "IGfb-only-tokenxxxxxxxxxx":
+            if params["access_token"] == "IGfb-only-tokenxxxxxxxxxx" or params["access_token"].startswith("EAA"):
                 return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token - Cannot parse access token"}}).encode()
             if params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
                 return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
@@ -221,3 +227,16 @@ def test_pasted_token_is_cleaned_and_either_meta_address_works(tmp_path, monkeyp
         p = client.post("/posts", json={"clip_ids": [cid], "account_ids": [ig["id"]], "now": True}).json()[0]
         assert _wait_post(client, p["id"])["status"] == "posted"
         assert any(c[1].startswith(social.FB_GRAPH) and c[1].endswith("/media") for c in net.calls)
+
+
+def test_unified_instagram_user_token(tmp_path, monkeypatch):
+    """A token for the Instagram user itself (no Pages / portfolio) is found through /me."""
+    net = FakeNet()
+    monkeypatch.setattr(social, "http", net)
+    assert social.instagram_accounts("EAAunifiedtokenxxxxxxxxxx") == [
+        {"ig_user_id": "2000", "username": "clutchmoments2026", "graph": social.FB_GRAPH}]
+    try:
+        social.instagram_accounts("EAAemptytokenxxxxxxxxxxxx")
+        raise AssertionError("should fail")
+    except social.SocialError as e:
+        assert "Some Page" in str(e)

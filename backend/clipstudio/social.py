@@ -266,7 +266,16 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
         errors.append(_error_text(st, body))
     if not found and errors and len(errors) == 2 and all("token" in e.lower() for e in errors):
         raise SocialError(errors[0])
-    return list(found.values())
+    if found:
+        return list(found.values())
+    # Instagram user tokens from Unified login answer /me with the Instagram account itself
+    st, _h, body = http("GET", f"{FB_GRAPH}/me", params={"fields": "id,username,name", "access_token": token})
+    me = _json(body) if st < 300 else {}
+    if me.get("username") and me.get("id"):
+        return [{"ig_user_id": str(me["id"]), "username": me["username"], "graph": FB_GRAPH}]
+    who = me.get("name") or me.get("id")
+    raise SocialError("the token works, but it can't reach any Instagram account"
+                      + (f" (Meta says it belongs to \"{who}\", not to an Instagram account)" if who else ""))
 
 
 def instagram_account(token: str, ig_user_id: str) -> dict:
