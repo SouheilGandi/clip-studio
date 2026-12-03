@@ -33,6 +33,9 @@ FINAL_MAX = 30         # candidates the final pass gets at most
 CONTEXT_S = 15         # transcript shown around each candidate in the final pass
 PARALLEL = 3           # scan parts asked at the same time
 PAD_START, PAD_END = 0.12, 0.35
+PAUSE_S = 0.45         # a silence this long between words counts as a sentence edge
+EDGE_BACK_S = 3.0      # how far a boundary may move back to reach a sentence edge
+EDGE_FWD_S = 4.0       # how far an end may run on to finish its sentence
 
 WEIGHTS = {"hook": 25, "payoff": 20, "standalone": 20, "emotion": 15, "reach": 20}
 RULES_WEIGHT = 15
@@ -154,6 +157,15 @@ def _sentence_end(w: str) -> bool:
     return w.rstrip().endswith((".", "!", "?", "…", "。", "！", "？"))
 
 
+def _edge_after(words: list[dict], i: int) -> bool:
+    """A sentence ends after word i: punctuation, or a pause (transcripts often lack punctuation)."""
+    return i + 1 >= len(words) or _sentence_end(words[i]["w"]) or words[i + 1]["s"] - words[i]["e"] >= PAUSE_S
+
+
+def _edge_before(words: list[dict], i: int) -> bool:
+    return i <= 0 or _edge_after(words, i - 1)
+
+
 def snap(words: list[dict], start: float, end: float, start_quote: str = "", end_quote: str = "",
          min_len: float = 15, max_len: float = 90, duration: float = 1e12) -> tuple[float, float, bool]:
     """Exact clip boundaries on word edges. Returns (start, end, found_by_quote)."""
@@ -169,18 +181,27 @@ def snap(words: list[dict], start: float, end: float, start_quote: str = "", end
         ei = _nearest(words, end, "e")
     if ei < si:
         ei = si
-    # too long: end on the last sentence end that fits (or the last word that fits)
+    # never start or end mid-sentence: move to the nearest sentence edge / pause close by
+    if not _edge_before(words, si):
+        back = [j for j in range(si - 1, -1, -1) if words[si]["s"] - words[j]["s"] <= EDGE_BACK_S]
+        si = next((j for j in back if _edge_before(words, j)), si)
+    if not _edge_after(words, ei):
+        fwd = [j for j in range(ei + 1, len(words)) if words[j]["e"] - words[ei]["e"] <= EDGE_FWD_S]
+        back = [j for j in range(ei - 1, si, -1) if words[ei]["e"] - words[j]["e"] <= EDGE_BACK_S]
+        ei = next((j for j in fwd if _edge_after(words, j)), None) or \
+            next((j for j in back if _edge_after(words, j)), ei)
+    # too long: end on the last sentence edge that fits (or the last word that fits)
     if words[ei]["e"] - words[si]["s"] > max_len + 3:
         fit = [i for i in range(si, ei + 1) if words[i]["e"] - words[si]["s"] <= max_len]
-        ends = [i for i in fit if _sentence_end(words[i]["w"]) and words[i]["e"] - words[si]["s"] >= min_len]
+        ends = [i for i in fit if _edge_after(words, i) and words[i]["e"] - words[si]["s"] >= min_len]
         ei = (ends or fit or [si])[-1]
-    # too short: run on to the next sentence end
+    # too short: run on to the next sentence edge
     if words[ei]["e"] - words[si]["s"] < min_len - 2:
         for i in range(ei + 1, len(words)):
             if words[i]["e"] - words[si]["s"] > max_len:
                 break
             ei = i
-            if words[i]["e"] - words[si]["s"] >= min_len and _sentence_end(words[i]["w"]):
+            if words[i]["e"] - words[si]["s"] >= min_len and _edge_after(words, i):
                 break
     s = words[si]["s"] - PAD_START
     if si > 0:
@@ -308,7 +329,7 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
         return [], provider, report
 
     # final pass: rank + exact boundaries + scorecard
-    want = min(len(cands), n + 3)  # a few spares, so the critic can drop without leaving gaps
+    want = min(len(cands), n + max(3, n // 2))  # spares, so the critic can drop without leaving gaps
     log(f"ranking the {len(cands)} best candidates")
     chosen: list[dict] = []
     try:
@@ -347,7 +368,8 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
     if cancel() or not chosen:
         return chosen[:n], provider, report
 
-    # critic: drop weak ones, keep at least half of what was asked
+    # critic: weak picks go to the back and are replaced by spares; they are only used when
+    # there aren't enough strong ones (then flagged, so you see the critic's doubt)
     log("double-checking the picks")
     try:
         text = "\n\n".join(f"### Clip {i} ({p['end'] - p['start']:.0f}s): {p['title']}\n"
@@ -358,16 +380,19 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
             keep, why = verdict.get(i, (True, ""))
             if why:
                 p["scorecard"]["critic"] = why
+            if not keep:
+                p["scorecard"]["flagged"] = True
             (good if keep else weak).append(p)
-        floor = max(1, math.ceil(n / 2))
-        report["dropped"] = [p["title"] for p in weak]
-        chosen = good + weak[:max(0, floor - len(good))]
+        fill = weak[:max(0, n - len(good))]
+        report["dropped"] = [p["title"] for p in weak[len(fill):]]
+        report["flagged_kept"] = [p["title"] for p in fill]
+        chosen = good + fill
     except Exception as e:
         log(f"double-check skipped ({str(e)[:100]})")
         report["critic"] = f"failed: {str(e)[:200]}"
 
     chosen = chosen[:n]
-    chosen.sort(key=lambda p: -(p["score"] if p["score"] is not None else -1))
+    chosen.sort(key=lambda p: (bool(p["scorecard"].get("flagged")), -(p["score"] if p["score"] is not None else -1)))
     for p in chosen:
         p.pop("quoted", None)
     return chosen, provider, report

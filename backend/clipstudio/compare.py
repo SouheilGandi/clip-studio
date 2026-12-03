@@ -22,14 +22,12 @@ from .settings import Settings, app_home
 
 
 def _clean_edges(words: list[dict], s: float, e: float) -> tuple[bool, bool]:
-    """(starts at a sentence start, ends at a sentence end)."""
+    """(starts at a sentence start, ends at a sentence end): punctuation or a pause of 0.45 s+."""
     inside = [i for i, w in enumerate(words) if w["s"] >= s - 0.05 and w["e"] <= e + 0.05]
     if not inside:
         return False, False
     a, b = inside[0], inside[-1]
-    start_ok = a == 0 or picker._sentence_end(words[a - 1]["w"]) or words[a]["s"] - words[a - 1]["e"] > 0.7
-    end_ok = picker._sentence_end(words[b]["w"]) or b + 1 == len(words) or words[b + 1]["s"] - words[b]["e"] > 0.7
-    return start_ok, end_ok
+    return picker._edge_before(words, a), picker._edge_after(words, b)
 
 
 def _rows(picks: list[dict], words: list[dict]) -> tuple[list[str], dict]:
@@ -87,6 +85,7 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
         lines += [f"### Smart ({prov}, {time.time() - t0:.0f}s) · {stats}", "",
                   f"signals found: {report.get('signals') or 'none'} · candidates: {report.get('candidates')} · "
                   f"ranking: {report.get('final')} · critic dropped: {report.get('dropped', report.get('critic'))} · "
+                  f"kept despite critic: {report.get('flagged_kept') or 'none'} · "
                   f"taste examples: {'yes' if taste else 'none yet'}", "", *rows, ""]
     except Exception as e:
         lines += [f"### Smart failed: {e}", ""]

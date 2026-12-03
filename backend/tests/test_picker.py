@@ -112,7 +112,7 @@ def test_pick_runs_scan_final_critic_and_snaps():
     segs = _segs(STORY)
     calls = []
     sig = Signals({"heat": [[3, 10, 1.0]]}, 40)
-    picks, prov, report = picker.pick(segs, 40, {}, n=2, min_len=3, max_len=40, sig=sig,
+    picks, prov, report = picker.pick(segs, 40, {}, n=1, min_len=3, max_len=40, sig=sig,
                                       taste="\nMY TASTE: x\n", ask=_fake_ask(calls))
     assert [c[0] for c in calls] == ["scan", "final", "final"]
     assert "<<replayed 100%>>" in calls[0][1] and "MY TASTE" in calls[0][1]
@@ -221,3 +221,21 @@ def test_compare_report(tmp_path, monkeypatch):
     text = compare.compare_job(db, Settings(tmp_path / "s.json"), db.job(jid), log=lambda m: None)
     assert "### Classic" in text and "Old pick" in text and "MID-SENTENCE" in text
     assert "### Smart" in text and "He lost it all" in text
+
+
+def test_critic_flags_weak_picks_only_to_fill_the_count():
+    picks, _prov, report = picker.pick(_segs(STORY), 40, {}, n=2, min_len=3, max_len=40, ask=_fake_ask([]))
+    assert [p["title"] for p in picks] == ["He lost it all", "Outro"]
+    assert picks[1]["scorecard"]["flagged"] and report["flagged_kept"] == ["Outro"] and report["dropped"] == []
+
+
+def test_snap_moves_off_mid_sentence_using_pauses_without_punctuation():
+    # no punctuation at all; sentences are separated by 0.8 s pauses
+    words, t = [], 0.0
+    for sent in ["so this guy walks in", "and he says nobody owns the land", "that was the craziest day ever"]:
+        for w in sent.split():
+            words.append({"w": w, "s": round(t, 2), "e": round(t + 0.3, 2)})
+            t += 0.4
+        t += 0.8
+    s, e, _q = picker.snap(words, 4.0, 8.0, "nobody owns the land", "the craziest", 2, 30)
+    assert picker.clip_text(words, s, e).startswith("and he says") and picker.clip_text(words, s, e).endswith("day ever")
