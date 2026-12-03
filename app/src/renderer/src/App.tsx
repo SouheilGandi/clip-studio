@@ -12,8 +12,8 @@ import { PostsView } from '@/views/PostsView'
 type View = 'upload' | 'media' | 'posts' | 'settings'
 
 const NAV: { id: View; label: string; icon: typeof UploadCloud; soon?: boolean }[] = [
-  { id: 'upload', label: 'Upload', icon: UploadCloud },
-  { id: 'media', label: 'Media', icon: Clapperboard },
+  { id: 'upload', label: 'Create', icon: UploadCloud },
+  { id: 'media', label: 'Campaigns', icon: Clapperboard },
   { id: 'posts', label: 'Posts', icon: Send },
   { id: 'settings', label: 'Settings', icon: SettingsIcon }
 ]
@@ -43,29 +43,36 @@ export default function App() {
 
   const aiReady = providers.some((p) => p.available)
   return (
-    <div className="flex h-full">
-      <aside className="flex w-16 shrink-0 flex-col items-center border-r border-line bg-panel py-3">
-        <div className="mb-4 grid h-9 w-9 place-items-center rounded-xl bg-accent" title="Clip Studio"><Sparkles size={17} className="text-accent-ink" /></div>
-        <nav className="flex flex-1 flex-col items-center gap-1.5">
-          {NAV.map((n) => (
-            <button key={n.id} onClick={() => setView(n.id)} title={n.label}
-              className={cn('group relative flex w-12 flex-col items-center gap-1 rounded-xl py-2 text-[10px] transition-colors cursor-pointer',
-                view === n.id ? 'bg-panel-2 text-ink' : 'text-muted hover:bg-panel-2/60 hover:text-ink')}>
-              <n.icon size={19} className={view === n.id ? 'text-accent' : ''} />
+    <div className="flex h-full flex-col">
+      <header className="flex h-16 shrink-0 items-center gap-6 px-6">
+        <button onClick={() => setView('upload')} className="flex items-center gap-2.5 cursor-pointer" title="Clip Studio">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-accent"><Sparkles size={15} className="text-accent-ink" /></span>
+          <span className="font-display text-lg font-bold tracking-tight">Clip Studio</span>
+        </button>
+        <nav aria-label="Main" className="flex gap-1 rounded-full bg-panel p-1">
+          {NAV.filter((n) => n.id !== 'settings').map((n) => (
+            <button key={n.id} onClick={() => setView(n.id)} aria-current={view === n.id ? 'page' : undefined}
+              className={cn('relative flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-medium transition-colors cursor-pointer',
+                view === n.id ? 'bg-ink text-bg' : 'text-muted hover:text-ink')}>
+              <n.icon size={15} />
               {n.label}
               {n.id === 'media' && toReview > 0 && (
-                <span className="absolute right-1 top-1 min-w-4 rounded-full bg-accent px-1 text-center text-[9px] font-bold leading-4 text-accent-ink">{toReview > 99 ? '99+' : toReview}</span>
+                <span className={cn('min-w-5 rounded-full px-1.5 text-center text-[10px] font-bold leading-5', view === n.id ? 'bg-bg text-ink' : 'bg-accent text-accent-ink')}>{toReview > 99 ? '99+' : toReview}</span>
               )}
               {n.id === 'posts' && postsDue > 0 && (
-                <span className="absolute right-1 top-1 min-w-4 rounded-full bg-warn px-1 text-center text-[9px] font-bold leading-4 text-black" title="Posts due now">{postsDue}</span>
+                <span className="min-w-5 rounded-full bg-warn px-1.5 text-center text-[10px] font-bold leading-5 text-black" title="Posts due now">{postsDue}</span>
               )}
             </button>
           ))}
         </nav>
-        <div className="group relative mb-1">
-          <span className={cn('block h-2.5 w-2.5 rounded-full', !providers.length ? 'bg-muted' : aiReady ? 'bg-good' : 'bg-warn')} />
-          <div className="pointer-events-none absolute bottom-0 left-6 z-50 hidden w-56 space-y-1.5 rounded-lg border border-line bg-panel p-3 text-xs shadow-xl group-hover:block">
-            <div className="text-[10px] uppercase tracking-wide text-muted">AI pickers</div>
+        <div className="flex-1" />
+        <div className="group relative">
+          <span className="flex h-9 items-center gap-2 rounded-full bg-panel px-3.5 text-xs text-muted">
+            <span className={cn('block h-2 w-2 rounded-full', !providers.length ? 'bg-dim' : aiReady ? 'bg-good' : 'bg-warn')} />
+            {!providers.length ? 'Connecting' : aiReady ? 'AI ready' : 'AI not set up'}
+          </span>
+          <div className="pointer-events-none absolute right-0 top-11 z-50 hidden w-60 space-y-1.5 rounded-2xl border border-line bg-panel-2 p-3.5 text-xs shadow-2xl group-hover:block">
+            <div className="text-[11px] font-medium text-muted">AI pickers</div>
             {providers.map((p) => (
               <div key={p.name} className="flex items-center gap-2">
                 <span className={cn('h-2 w-2 rounded-full', p.available ? 'bg-good' : 'bg-warn')} />
@@ -76,13 +83,18 @@ export default function App() {
             {!providers.length && <div className="text-muted">connecting…</div>}
           </div>
         </div>
-      </aside>
+        <button onClick={() => setView('settings')} title="Settings" aria-label="Settings"
+          className={cn('grid h-10 w-10 place-items-center rounded-full transition-colors cursor-pointer',
+            view === 'settings' ? 'bg-ink text-bg' : 'bg-panel text-muted hover:text-ink')}>
+          <SettingsIcon size={17} />
+        </button>
+      </header>
 
       <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className={cn('mx-auto px-6 py-5', view === 'media' ? 'max-w-[1600px]' : 'max-w-5xl')}>
-          {view !== 'media' && <h1 className="mb-5 text-lg font-semibold">{NAV.find((n) => n.id === view)?.label}</h1>}
+        <div className={cn('mx-auto px-8 pb-8 pt-2', view === 'media' ? 'max-w-[1680px]' : 'max-w-6xl')}>
+          {(view === 'posts' || view === 'settings') && <h1 className="mb-6 mt-4 text-4xl font-bold">{NAV.find((n) => n.id === view)?.label}</h1>}
           {error ? (
-            <div className="rounded-xl border border-bad/40 bg-bad/10 p-5 text-sm">
+            <div className="rounded-3xl border border-bad/40 bg-bad/10 p-6 text-sm">
               <div className="mb-2 flex items-center gap-2 font-medium text-bad"><AlertTriangle size={16} /> Backend not running</div>
               <p className="mb-4 text-muted whitespace-pre-wrap">{error}</p>
               <div className="flex gap-2">

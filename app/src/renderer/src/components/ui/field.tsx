@@ -1,7 +1,7 @@
 import { forwardRef, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
 import { cn } from '@/lib/utils'
 
-const base = 'w-full rounded-lg border border-line bg-panel-2 px-3 text-sm text-ink placeholder:text-muted/70 outline-none focus:border-accent/70 focus:ring-2 focus:ring-accent/20'
+const base = 'w-full rounded-xl border border-line bg-bg/60 px-3.5 text-sm text-ink placeholder:text-dim outline-none transition-colors hover:border-ink/20 focus:border-accent/70 focus:ring-2 focus:ring-accent/15'
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(({ className, ...p }, ref) => (
   <input ref={ref} className={cn(base, 'h-10', className)} {...p} />
@@ -21,8 +21,8 @@ Select.displayName = 'Select'
 export function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-1.5">
-      <div className="text-xs font-medium text-ink">{children}</div>
-      {hint && <div className="text-[11px] text-muted">{hint}</div>}
+      <div className="text-xs font-medium text-muted">{children}</div>
+      {hint && <div className="text-[11px] text-dim">{hint}</div>}
     </div>
   )
 }
@@ -37,7 +37,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
         onClick={() => onChange(!checked)}
         className={cn('relative h-5 w-9 rounded-full transition-colors', checked ? 'bg-accent' : 'bg-line')}
       >
-        <span className={cn('absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all', checked ? 'left-4.5' : 'left-0.5')} />
+        <span className={cn('absolute top-0.5 h-4 w-4 rounded-full transition-all', checked ? 'left-4.5 bg-accent-ink' : 'left-0.5 bg-ink')} />
       </button>
       {label}
     </label>

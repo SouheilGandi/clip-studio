@@ -2,14 +2,14 @@ import { HTMLAttributes } from 'react'
 import { cn } from '@/lib/utils'
 
 export const Card = ({ className, ...p }: HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('rounded-xl border border-line bg-panel', className)} {...p} />
+  <div className={cn('rounded-3xl border border-transparent bg-panel', className)} {...p} />
 )
 export const CardHeader = ({ className, ...p }: HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('px-5 pt-4 pb-3 border-b border-line', className)} {...p} />
+  <div className={cn('px-6 pt-5 pb-3', className)} {...p} />
 )
 export const CardTitle = ({ className, ...p }: HTMLAttributes<HTMLHeadingElement>) => (
-  <h2 className={cn('text-sm font-semibold text-ink', className)} {...p} />
+  <h2 className={cn('font-display text-base font-bold text-ink', className)} {...p} />
 )
 export const CardBody = ({ className, ...p }: HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('p-5', className)} {...p} />
+  <div className={cn('px-6 pb-6 pt-1', className)} {...p} />
 )
