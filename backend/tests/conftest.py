@@ -27,3 +27,12 @@ FAKE_SEGS = [
      "words": [{"w": w, "s": 4.5 + i * 0.5, "e": 4.9 + i * 0.5}
                for i, w in enumerate("I lost everything in one day, then rebuilt it.".split())]},
 ]
+
+
+@pytest.fixture(autouse=True)
+def classic_picker_by_default(monkeypatch):
+    """Most tests fake the AI with one fixed answer and check exact clip ranges, so they run the
+    classic one-prompt picker. Smart-picker tests switch it on with {"picker": "smart"}."""
+    from clipstudio import settings
+    real = settings.defaults
+    monkeypatch.setattr(settings, "defaults", lambda: {**real(), "picker": "classic"})
