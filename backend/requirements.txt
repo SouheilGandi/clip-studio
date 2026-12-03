@@ -10,3 +10,5 @@ uvicorn[standard]>=0.29
 # nvidia-cudnn-cu12==9.*
 # Campaign rules from PDF files
 pypdf>=4
+# Colour emojis in hook titles (drawn from the system emoji font)
+Pillow>=10
