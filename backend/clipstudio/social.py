@@ -274,6 +274,21 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
         raise SocialError(errors[0])
     if found:
         return list(found.values())
+    # Unified login user tokens may lack pages_show_list / business_management: the Instagram
+    # accounts they were granted are listed in the token's own scopes (debug_token target_ids)
+    st, _h, body = http("GET", f"{FB_GRAPH}/debug_token", params={"input_token": token, "access_token": token})
+    if st < 300:
+        ids: list[str] = []
+        for sc in (_json(body).get("data") or {}).get("granular_scopes") or []:
+            if str(sc.get("scope", "")).startswith("instagram_"):
+                ids += [str(t) for t in sc.get("target_ids") or [] if str(t) not in ids]
+        for i in ids:
+            st2, _h2, b2 = http("GET", f"{FB_GRAPH}/{i}", params={"fields": "id,username", "access_token": token})
+            d = _json(b2) if st2 < 300 else {}
+            if d.get("username"):
+                found.setdefault(i, {"ig_user_id": i, "username": d["username"], "graph": FB_GRAPH})
+        if found:
+            return list(found.values())
     # Instagram user tokens from Unified login answer /me with the Instagram account itself
     st, _h, body = http("GET", f"{FB_GRAPH}/me", params={"fields": "id,username,name", "access_token": token})
     me = _json(body) if st < 300 else {}
