@@ -12,18 +12,19 @@ from typing import Callable
 from . import engine
 from .campaigns import normalize_rules
 
-PLATFORMS = ("tiktok", "instagram", "youtube")
+PLATFORMS = ("tiktok", "instagram", "youtube", "x")
 
-POST_PROMPT = """You write the post text for short clips I publish on TikTok, Instagram Reels and
-YouTube Shorts for a paid clipping campaign. For EACH clip below write:
+POST_PROMPT = """You write the post text for short clips I publish on TikTok, Instagram Reels,
+YouTube Shorts and X for a paid clipping campaign. For EACH clip below write:
 - "tiktok": a punchy caption (max 150 characters) ending with 3-5 hashtags
 - "instagram": a caption of 1-3 short lines with a hook, then 5-8 hashtags on the last line
 - "youtube_title": a Shorts title (max 90 characters, no hashtags)
 - "youtube": a 1-2 sentence description ending with 3 hashtags including #shorts
+- "x": a post for X of max 240 characters in total: a hook line people reply to, then 1-2 hashtags
 Write in {language}. Never use clickbait that the clip does not deliver.
 {rules}
 Reply with ONLY a JSON object mapping each clip id to its texts, like:
-{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "..."}}}}
+{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "...", "x": "..."}}}}
 
 CLIPS:
 {clips}
@@ -66,7 +67,7 @@ def parse_posts(raw: str, ids: list[int]) -> dict[int, dict]:
             continue
         if cid in ids and isinstance(v, dict):
             out[cid] = {key: str(v.get(key, "")).strip()[:2200]
-                        for key in ("tiktok", "instagram", "youtube_title", "youtube")}
+                        for key in ("tiktok", "instagram", "youtube_title", "youtube", "x")}
     if not out:
         raise ValueError("the AI answer had no post texts for these clips")
     return out
@@ -177,8 +178,9 @@ def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOption
     post = clip.get("post") or {}
     if post and (r["required_mentions"] or r["hashtags"]):
         need = r["required_mentions"] + r["hashtags"]
-        missing = [n for n in need if not all(n.lower() in (post.get(p) or "").lower()
-                                              for p in ("tiktok", "instagram", "youtube"))]
+        # X only counts once the clip has an X text (clips written before X was added don't)
+        plats = [p for p in ("tiktok", "instagram", "youtube", "x") if p != "x" or post.get("x")]
+        missing = [n for n in need if not all(n.lower() in (post.get(p) or "").lower() for p in plats)]
         out.append({"rule": "Mentions & hashtags", "ok": not missing,
                     "detail": ("missing " + ", ".join(missing)) if missing else "in every post text"})
     return out
@@ -189,7 +191,8 @@ def post_text_file(clip: dict) -> str:
     if not p:
         return ""
     return (f"TIKTOK\n{p.get('tiktok', '')}\n\nINSTAGRAM REELS\n{p.get('instagram', '')}\n\n"
-            f"YOUTUBE SHORTS\nTitle: {p.get('youtube_title', '')}\n{p.get('youtube', '')}\n")
+            f"YOUTUBE SHORTS\nTitle: {p.get('youtube_title', '')}\n{p.get('youtube', '')}\n"
+            + (f"\nX\n{p['x']}\n" if p.get("x") else ""))
 
 
 def export_clips(clips: list[tuple[dict, dict]], dest: Path) -> list[Path]:

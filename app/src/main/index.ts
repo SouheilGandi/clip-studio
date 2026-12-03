@@ -87,7 +87,7 @@ const notified = new Set<number>()
 let dueCount = 0
 
 interface DuePost { id: number; platform: string; account_name: string | null; clip_title: string | null }
-const PLATFORM: Record<string, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube' }
+const PLATFORM: Record<string, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }
 
 async function checkDue(): Promise<void> {
   let due: DuePost[] = []

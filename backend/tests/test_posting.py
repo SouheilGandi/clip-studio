@@ -116,3 +116,19 @@ def test_missed_posts_move_to_next_slot(tmp_path):
         app.state.db.update_post(p["id"], due_at=time.time() - 3 * 3600)
         rolled = client.get("/posts", params={"clip_id": c1}).json()[0]
         assert rolled["due_at"] > time.time() and rolled["status"] == "scheduled"
+
+
+def test_x_platform():
+    assert "x" in posting.PLATFORMS
+    assert posting.find_link("x", "View https://x.com/clipcircuit/status/1865000000000000001 now") \
+        == "https://x.com/clipcircuit/status/1865000000000000001"
+    assert posting.find_link("x", "https://twitter.com/a_b/status/42?s=20") == "https://twitter.com/a_b/status/42"
+    assert posting.find_link("x", "https://x.com/home") is None
+    # its own text first, else the TikTok caption (clips written before X was added)
+    assert posting.caption_for("x", {"x": "hi #a", "tiktok": "tt"})["caption"] == "hi #a"
+    assert posting.caption_for("x", {"tiktok": "tt #b"}) == {"title": "", "caption": "tt #b"}
+    long = " ".join(["word"] * 80) + " #tag"
+    fit = posting.caption_for("x", {"x": long})["caption"]
+    assert len(fit) <= 280 and long.startswith(fit)
+    assert posting.length_note("x", 150) and not posting.length_note("x", 90)
+    assert not posting.length_note("tiktok", 300)

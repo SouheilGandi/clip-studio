@@ -7,8 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/field'
 
-export const PLATFORM_LABEL: Record<Platform, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube' }
-const PLATFORM_DOT: Record<Platform, string> = { tiktok: 'bg-[#25F4EE]', instagram: 'bg-[#E1306C]', youtube: 'bg-[#FF0000]' }
+export const PLATFORM_LABEL: Record<Platform, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }
+const PLATFORM_DOT: Record<Platform, string> = { tiktok: 'bg-[#25F4EE]', instagram: 'bg-[#E1306C]', youtube: 'bg-[#FF0000]', x: 'bg-[#E7E9EA]' }
 
 export function PlatformTag({ platform, name }: { platform: Platform; name?: string | null }) {
   return (
@@ -147,7 +147,7 @@ export function PostDialog({ api, clipIds, campaignId, onClose }: {
             <Label hint="Ticked from the campaign's default accounts. Each clip goes to every ticked account.">Where to post</Label>
             {!accounts || !picked ? <Loader2 size={16} className="animate-spin text-muted" />
               : accounts.length ? <AccountPicker accounts={accounts} picked={picked} onChange={setPicked} />
-                : <p className="rounded-lg border border-line p-4 text-sm text-muted">No accounts yet. Add your TikTok, Instagram and YouTube accounts in <b className="text-ink">Settings → Social accounts</b> first.</p>}
+                : <p className="rounded-lg border border-line p-4 text-sm text-muted">No accounts yet. Add your TikTok, Instagram, YouTube and X accounts in <b className="text-ink">Settings → Social accounts</b> first.</p>}
           </div>
           <p className="text-xs text-muted">
             <b className="text-ink">Add to queue</b> spreads the posts over your posting times (one clip never goes out on two accounts at the same time).
@@ -261,7 +261,7 @@ const A = ({ href, children }: { href: string; children: React.ReactNode }) =>
   <a href={href} onClick={ext(href)} className="text-accent underline">{children}</a>
 
 /** Settings: your social accounts. YouTube and Instagram post by themselves through the
- *  official APIs once connected; TikTok uses the posting window with its own saved login. */
+ *  official APIs once connected; TikTok and X use the posting window with its own saved login. */
 export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
   const [n, setN] = useState(0)
   const accounts = useAccounts(api, tick + n)
@@ -331,6 +331,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
           <b className="text-ink">YouTube</b> and <b className="text-ink">Instagram</b> post by themselves through the platforms' official APIs, like clipping websites:
           connect each account once. <b className="text-ink">TikTok</b> only allows public API posts for apps it has reviewed, so for now it opens the upload page with the
           video and caption filled in and you press Post (log in there with email or phone, not "Continue with Google").
+          <b className="text-ink">X</b> charges for every API post, so it works the same way as TikTok: log in once with your X username and password.
         </p>
         <div className="space-y-2">
           {accounts?.map((a) => (
