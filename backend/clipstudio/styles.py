@@ -341,16 +341,17 @@ def ass_escape(t: str) -> str:
 
 
 def build_ass(chunks: list[dict], clip_start: float, clip_end: float, title: str, style: dict,
-              captions: bool = True) -> str:
+              captions: bool = True, size: tuple[int, int] = (OUT_W, OUT_H)) -> str:
     st = style
-    y = int(OUT_H * st["position"] / 100)
-    ty = int(OUT_H * st["title_position"] / 100)
+    fw, fh = size
+    y = int(fh * st["position"] / 100)
+    ty = int(fh * st["title_position"] / 100)
     border = 3 if st["box"] else 1
     back = ass_color(st["outline_color"], 0x60) if st["box"] else ass_color("#000000", 0x80)
     header = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {OUT_W}
-PlayResY: {OUT_H}
+PlayResX: {fw}
+PlayResY: {fh}
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 
@@ -364,7 +365,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     hl = ass_color(st["highlight"])
     base = ass_color(st["color"])
-    pos = f"{{\\an5\\pos({OUT_W // 2},{y})}}"
+    pos = f"{{\\an5\\pos({fw // 2},{y})}}"
     ev = []
     for c in (chunks if captions else []):
         ws = c["words"] or _spread(c["text"], c["s"], c["e"])
@@ -384,5 +385,46 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             ev.append(f"Dialogue: 0,{ass_t(s)},{ass_t(min(e, clip_end - clip_start))},Cap,,0,0,0,,{pos}{' '.join(parts)}")
     if title:
         ev.append(f"Dialogue: 1,{ass_t(0)},{ass_t(st['title_duration'])},Hook,,0,0,0,,"
-                  f"{{\\an8\\pos({OUT_W // 2},{ty})}}{ass_escape(title)}")
+                  f"{{\\an8\\pos({fw // 2},{ty})}}{ass_escape(title)}")
     return header + "\n".join(ev) + "\n"
+
+
+# ----------------------------------------------------------------- X "headline post" (.ass)
+X_TEXT_W = 960        # usable width of the headline bar (1080 minus margins)
+X_CHAR_W = 0.6        # average character width of the bold title fonts, in font sizes
+
+
+def x_headline_size(headline: str) -> int:
+    n = len((headline or "").strip())
+    return 66 if n <= 32 else 58 if n <= 64 else 50
+
+
+def x_headline_lines(headline: str, size: int) -> int:
+    """How many lines the headline wraps to (greedy, like libass), so the bar fits it."""
+    per_line = max(8, int(X_TEXT_W / (size * X_CHAR_W)))
+    lines, cur = 1, 0
+    for w in (headline or "").split():
+        need = len(w) if cur == 0 else cur + 1 + len(w)
+        if need > per_line and cur:
+            lines, cur = lines + 1, len(w)
+        else:
+            cur = need
+    return lines
+
+
+def build_x_ass(chunks: list[dict], clip_start: float, clip_end: float, headline: str, style: dict,
+                lay: dict, captions: bool = True) -> str:
+    """Subtitles for the 1080x1350 X frame: captions centred at lay["cap_y"] (a bit smaller
+    than on the vertical clip) and the headline, shown the whole clip, in the bar on top."""
+    w, h = 1080, 1350
+    cap = {**style, "size": max(40, int(style["size"] * 0.8)), "position": lay["cap_y"] / h * 100}
+    body = build_ass(chunks, clip_start, clip_end, "", cap, captions, size=(w, h))
+    if not headline.strip() or not lay["head"]:
+        return body
+    head_style = (f"Style: Head,{style['title_font']},{lay['head_size']},{ass_color(style['title_color'])},"
+                  f"{ass_color(style['title_color'])},{ass_color(style['title_bg'])},{ass_color(style['title_bg'])},"
+                  f"0,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1\n")
+    body = body.replace("\n[Events]", head_style + "\n[Events]", 1)
+    text = ass_escape(headline.strip())
+    return body + (f"Dialogue: 1,{ass_t(0)},{ass_t(clip_end - clip_start + 1)},Head,,0,0,0,,"
+                   f"{{\\an5\\pos({w // 2},{lay['head'] // 2})}}{text}\n")

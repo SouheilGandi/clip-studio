@@ -930,6 +930,87 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     return out_path
 
 
+# ----------------------------------------------------------------- X "headline post" version
+X_W, X_H = 1080, 1350   # 4:5, the tallest shape X's feed shows in full
+
+
+def x_layout(src_w: int, src_h: int, headline: str, style: dict) -> dict:
+    """Where everything goes on the 1080x1350 X frame: the headline bar on top, the whole
+    (bar-free) video under it, and the captions in the space left below (or over the video)."""
+    size = styles.x_headline_size(headline)
+    lines = styles.x_headline_lines(headline, size) if headline.strip() else 0
+    head = _even(min(460, lines * size * 1.22 + 96)) if lines else 0
+    zone_h = X_H - head
+    k = min(X_W / src_w, zone_h / src_h)
+    vw, vh = _even(src_w * k), _even(src_h * k)
+    landscape = src_w >= src_h
+    vy = head if landscape else head + (zone_h - vh) // 2
+    band = X_H - (vy + vh)
+    cap_y = vy + vh + band // 2 if band >= 200 else int(X_H - max(170, zone_h * 0.18))
+    return {"head": head, "head_size": size, "vw": vw, "vh": vh, "vx": (X_W - vw) // 2, "vy": vy, "cap_y": cap_y}
+
+
+def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_path: Path,
+                  opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
+                  style: Optional[dict] = None, captions: Optional[list] = None,
+                  fonts: Optional[Path] = None, analysis: Optional[dict] = None) -> Path:
+    """The X version of a clip: a 4:5 "headline post". The hook title sits in a bar on top
+    (the campaign's hook title colours), the full uncropped video below it, the captions in the
+    space under the video. Same cut, same captions and same clean-up cuts as the vertical clip."""
+    out = out_path.parent
+    out.mkdir(parents=True, exist_ok=True)
+    style = style or styles.resolve_style()
+    s, e = max(0.0, start - opts.pad), end + opts.pad
+    stem = out_path.stem
+    tmp, ass_name = out / f"_{stem}_xcut.mp4", f"_{stem}_x.ass"
+    fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
+    try:
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{e - s:.2f}",
+              "-c:v", "libx264", "-preset", fast, "-crf", "12", "-c:a", "aac", "-b:a", "256k", tmp], cancel)
+        chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
+        words = [w for seg in segs for w in seg.get("words", [])]
+        cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
+        if cuts:
+            keeps = styles.keep_ranges(s, e, cuts)
+            joined = out / f"_{stem}_xjoined.mp4"
+            apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
+            joined.replace(tmp)
+            chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
+            e = s + sum(b - a for a, b in keeps)
+        W, H = reframe.probe_size(tmp)
+        bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+        bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
+        bw, bh = _even(min(W - bx, bars["w"] * W)), _even(min(H - by, bars["h"] * H))
+        lay = x_layout(bw, bh, headline, style)
+        (out / ass_name).write_text(styles.build_x_ass(chunks, s, e, headline, style, lay, opts.captions),
+                                    encoding="utf-8")
+        bar = "0x" + str(style.get("title_bg") or "#FFFFFF").lstrip("#")
+        graph = (f"[0:v]crop={bw}:{bh}:{bx}:{by},split[a][b];"
+                 f"[a]scale=270:338:force_original_aspect_ratio=increase,crop=270:338,gblur=sigma=14,"
+                 f"eq=brightness=-0.18,scale={X_W}:{X_H}[bg];"
+                 f"[b]scale={lay['vw']}:{lay['vh']}:flags=lanczos[fg];"
+                 f"[bg][fg]overlay={lay['vx']}:{lay['vy']},format=yuv420p[base]")
+        top = "base"
+        if lay["head"]:
+            graph += f";[base]drawbox=x=0:y=0:w={X_W}:h={lay['head']}:color={bar}:t=fill[hd]"
+            top = "hd"
+        fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
+        graph += f";[{top}]ass={ass_name}{fontsdir},setsar=1[v]"
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, "-filter_complex", graph,
+               "-map", "[v]", "-map", "0:a?"]
+        audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+        try:
+            _run([*cmd, *video_encoder(opts), *audio, out_path.name], cancel, cwd=out)
+        except RuntimeError:
+            if video_encoder(opts)[1] != "h264_nvenc":
+                raise
+            _run([*cmd, *video_encoder(opts, allow_gpu=False), *audio, out_path.name], cancel, cwd=out)
+    finally:
+        tmp.unlink(missing_ok=True)
+        (out / ass_name).unlink(missing_ok=True)
+    return out_path
+
+
 def parse_picks(raw: str):
     """Extract the JSON array of picks from an AI answer, tolerating text around it."""
     start, end = raw.find("["), raw.rfind("]")

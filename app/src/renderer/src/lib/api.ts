@@ -45,6 +45,7 @@ export interface CampaignRules {
   language: string | null
   captions: boolean | null
   hook_title: boolean | null
+  x_style?: 'headline' | 'vertical'
   logo_required: boolean
   logo_position: LogoPos
   logo_scale: number
@@ -56,11 +57,12 @@ export interface CampaignRules {
   other_rules: string[]
 }
 
-export type Platform = 'tiktok' | 'instagram' | 'youtube'
+export type Platform = 'tiktok' | 'instagram' | 'youtube' | 'x'
 export const PLATFORMS: { id: Platform; label: string }[] = [
   { id: 'tiktok', label: 'TikTok' },
   { id: 'instagram', label: 'Instagram Reels' },
-  { id: 'youtube', label: 'YouTube Shorts' }
+  { id: 'youtube', label: 'YouTube Shorts' },
+  { id: 'x', label: 'X' }
 ]
 export interface Account {
   id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number
@@ -126,7 +128,7 @@ export interface Clip {
 }
 
 export interface RuleCheck { rule: string; ok: boolean; detail: string }
-export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string }
+export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string; x?: string }
 
 /** Best AI score first; clips without a score keep their original order at the end. */
 export function byScore(a: Clip, b: Clip) {
@@ -334,6 +336,7 @@ export class Api {
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   setPost = (clipId: number, post: PostTexts) =>
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })
+  xVersion = (clipId: number) => this.req<{ path: string }>(`/clips/${clipId}/x-version`, { method: 'POST' })
   writePosts = (jobId: number, clipIds?: number[]) =>
     this.req<{ written: number }>(`/jobs/${jobId}/post-texts`, { method: 'POST', body: JSON.stringify({ clip_ids: clipIds ?? null }) })
   exportClips = (target: { campaign_id?: number | null; job_id?: number; clip_ids?: number[] }) =>
