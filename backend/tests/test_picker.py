@@ -239,3 +239,9 @@ def test_snap_moves_off_mid_sentence_using_pauses_without_punctuation():
         t += 0.8
     s, e, _q = picker.snap(words, 4.0, 8.0, "nobody owns the land", "the craziest", 2, 30)
     assert picker.clip_text(words, s, e).startswith("and he says") and picker.clip_text(words, s, e).endswith("day ever")
+
+
+def test_snap_drops_trailing_filler():
+    words = picker.all_words(_segs("Nobody tells you this about money um."))
+    _s, e, _q = picker.snap(words, 0, 10, "Nobody tells you", "money um.", 1, 30)
+    assert picker.clip_text(words, 0, e).endswith("money")

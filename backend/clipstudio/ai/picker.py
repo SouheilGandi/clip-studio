@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from ..engine import fmt_ts, to_sec
+from ..styles import is_filler
 from . import router
 from .prompt import critic_prompt, final_prompt, scan_prompt
 from .signals import Signals, tagged_lines
@@ -188,8 +189,12 @@ def snap(words: list[dict], start: float, end: float, start_quote: str = "", end
     if not _edge_after(words, ei):
         fwd = [j for j in range(ei + 1, len(words)) if words[j]["e"] - words[ei]["e"] <= EDGE_FWD_S]
         back = [j for j in range(ei - 1, si, -1) if words[ei]["e"] - words[j]["e"] <= EDGE_BACK_S]
-        ei = next((j for j in fwd if _edge_after(words, j)), None) or \
-            next((j for j in back if _edge_after(words, j)), ei)
+        f = next((j for j in fwd if _edge_after(words, j)), None)
+        b = next((j for j in back if _edge_after(words, j)), None)
+        if f is not None and b is not None:  # the nearer edge, but finishing the sentence wins ties
+            ei = b if words[ei]["e"] - words[b]["e"] < 0.6 * (words[f]["e"] - words[ei]["e"]) else f
+        else:
+            ei = f if f is not None else (b if b is not None else ei)
     # too long: end on the last sentence edge that fits (or the last word that fits)
     if words[ei]["e"] - words[si]["s"] > max_len + 3:
         fit = [i for i in range(si, ei + 1) if words[i]["e"] - words[si]["s"] <= max_len]
@@ -203,6 +208,11 @@ def snap(words: list[dict], start: float, end: float, start_quote: str = "", end
             ei = i
             if words[i]["e"] - words[si]["s"] >= min_len and _edge_after(words, i):
                 break
+    # don't open or close on a filler ("um", "uh")
+    while si < ei and is_filler(words[si]["w"]):
+        si += 1
+    while ei > si and is_filler(words[ei]["w"]):
+        ei -= 1
     s = words[si]["s"] - PAD_START
     if si > 0:
         s = max(s, words[si - 1]["e"])
@@ -267,11 +277,14 @@ def scan(segs, duration, sig: Signals | None, settings, n, min_len, max_len, avo
         prompt = scan_prompt(lines, f"{fmt_ts(a)} to {fmt_ts(b)}" if len(parts) > 1 else "the whole video",
                              dur_txt, k, min_len, max_len, [x for x in avoid if x[1] > a and x[0] < b],
                              hot, guidance, taste)
-        try:
-            got, prov = ask(prompt, settings, parse=parse_scan, tier="scan")
-        except Exception as e:  # one part failing must not sink the others
-            log(f"part {i + 1} of {len(parts)} failed: {str(e)[:120]}")
-            return []
+        for attempt in (1, 2):  # Claude Code sometimes stops on its turn limit: one retry
+            try:
+                got, prov = ask(prompt, settings, parse=parse_scan, tier="scan")
+                break
+            except Exception as e:  # one part failing must not sink the others
+                if attempt == 2 or cancel():
+                    log(f"part {i + 1} of {len(parts)} failed: {str(e)[:120]}")
+                    return []
         return [{**c, "provider": prov} for c in got if c["start"] < b + 5 and c["end"] > a - 5]
 
     log(f"scouting {len(parts)} part{'s' if len(parts) > 1 else ''} of the video for candidates")
