@@ -454,6 +454,16 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
               ...(logo.pos.endsWith('l') ? { left: LOGO_MARGIN * k } : { right: LOGO_MARGIN * k })
             }} />
         )}
+        {look.watermark && (
+          <div className="pointer-events-none absolute inset-x-0 flex -translate-y-1/2 justify-center"
+            style={{ top: (look.watermark.pos === 'top' ? 0.045 : 0.86) * height }}>
+            <span style={{
+              fontFamily: `"${style.font}", sans-serif`, fontSize: Math.max(14, OUT_H * look.watermark.size) * k,
+              color: '#fff', opacity: look.watermark.opacity, letterSpacing: 1 * k, lineHeight: 1,
+              WebkitTextStroke: `${Math.max(1, (OUT_H * look.watermark.size) / 14) * k}px #000`, paintOrder: 'stroke fill'
+            }}>{look.watermark.text}</span>
+          </div>
+        )}
         {overlays.map((o, i) => {
           const rel = t - start
           const visible = (o.s == null || rel >= o.s) && (o.e == null || rel <= o.e)

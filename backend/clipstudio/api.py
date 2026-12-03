@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import posting, social, styles
+from . import posting, publish, social, styles
 from .publisher import Publisher, connected
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
@@ -80,6 +80,14 @@ class PostTexts(BaseModel):
     youtube_title: str = ""
     youtube: str = ""
     x: str = ""
+    sfw: bool | None = None          # the AI's safe-for-work call on the clip (None = not judged)
+    sfw_reason: str = ""
+    off: list[str] = Field(default_factory=list)    # platforms this clip does NOT go to
+    allow: list[str] = Field(default_factory=list)  # strict platforms you allowed despite sfw = false
+
+
+class KeyNames(BaseModel):
+    names: list[str] = Field(default_factory=list)
 
 
 class WritePosts(BaseModel):
@@ -355,9 +363,23 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         return db.clip(cid)
 
     @app.post("/clips/{cid}/x-version")
-    def x_version(cid: int):
-        """Make (or reuse) the 4:5 headline version of a clip for X. Returns its file path."""
-        return {"path": str(_guard(queue.x_version, cid).resolve())}
+    def x_version(cid: int, headline: bool = False):
+        """The video that goes to X (the vertical clip, or the 4:5 headline version when the
+        campaign uses it or `headline` asks for it). Returns its file path."""
+        return {"path": str(_guard(queue.x_version, cid, force=headline).resolve())}
+
+    @app.get("/jobs/{jid}/key-names")
+    def get_key_names(jid: int):
+        """The people / show of a project, found by the AI the first time."""
+        return {"names": _guard(queue.key_names, jid)}
+
+    @app.put("/jobs/{jid}/key-names")
+    def put_key_names(jid: int, body: KeyNames):
+        return {"names": _guard(queue.set_key_names, jid, body.names)}
+
+    @app.post("/jobs/{jid}/key-names/detect")
+    def detect_key_names(jid: int):
+        return {"names": _guard(queue.key_names, jid, detect=True)}
 
     @app.post("/jobs/{jid}/post-texts")
     def write_posts(jid: int, body: WritePosts):
@@ -848,7 +870,12 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
                 raise HTTPException(409, f"clip {cid} has no video yet")
             mine = db.posts(clip_id=cid)
             slots = _slots_for(cid)
+            job = db.job(c["job_id"]) or {}
+            camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            allowed = publish.postable(c, camp["rules"] if camp else None)
             for aid in body.account_ids:
+                if accounts[aid]["platform"] not in allowed:
+                    continue  # the clip doesn't go there (unticked, or not safe for that platform)
                 old = next((p for p in mine if p["account_id"] == aid and p["status"] in ("scheduled", "posted")), None)
                 if old:
                     if body.now and old["status"] == "scheduled":

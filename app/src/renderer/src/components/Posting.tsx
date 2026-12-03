@@ -8,7 +8,7 @@ import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/field'
 
 export const PLATFORM_LABEL: Record<Platform, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }
-const PLATFORM_DOT: Record<Platform, string> = { tiktok: 'bg-[#25F4EE]', instagram: 'bg-[#E1306C]', youtube: 'bg-[#FF0000]', x: 'bg-[#E7E9EA]' }
+export const PLATFORM_DOT: Record<Platform, string> = { tiktok: 'bg-[#25F4EE]', instagram: 'bg-[#E1306C]', youtube: 'bg-[#FF0000]', x: 'bg-[#E7E9EA]' }
 
 export function PlatformTag({ platform, name }: { platform: Platform; name?: string | null }) {
   return (
@@ -95,8 +95,8 @@ function AccountPicker({ accounts, picked, onChange }: { accounts: Account[]; pi
  * "Post" for one or more clips: pick the platforms and accounts (ticked from the campaign's
  * defaults), then add them to the posting queue or post right away.
  */
-export function PostDialog({ api, clipIds, campaignId, onClose }: {
-  api: Api; clipIds: number[]; campaignId: number | null; onClose: () => void
+export function PostDialog({ api, clipIds, campaignId, platform, onClose }: {
+  api: Api; clipIds: number[]; campaignId: number | null; platform?: Platform; onClose: () => void
 }) {
   const accounts = useAccounts(api)
   const [picked, setPicked] = useState<Set<number> | null>(null)
@@ -104,8 +104,13 @@ export function PostDialog({ api, clipIds, campaignId, onClose }: {
 
   useEffect(() => {
     if (!accounts || picked) return
-    const fill = (ids: number[]) => setPicked(new Set(ids.filter((i) => accounts.some((a) => a.id === i))))
-    if (campaignId == null) { fill(accounts.map((a) => a.id)); return }
+    // one platform (its tab in the editor): its accounts only, the campaign's defaults first
+    const mine = platform ? accounts.filter((a) => a.platform === platform) : accounts
+    const fill = (ids: number[]) => {
+      const ok = ids.filter((i) => mine.some((a) => a.id === i))
+      setPicked(new Set(ok.length ? ok : mine.map((a) => a.id)))
+    }
+    if (campaignId == null) { fill(mine.map((a) => a.id)); return }
     api.campaign(campaignId).then((c) => fill(c.posting?.account_ids?.length ? c.posting.account_ids : accounts.map((a) => a.id)))
       .catch(() => fill(accounts.map((a) => a.id)))
   }, [accounts]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -219,11 +224,17 @@ export function PostRow({ api, post, showClip = false, onChanged }: { api: Api; 
 }
 
 /** The posts of one clip, under its post texts in the editor. */
-export function ClipPosts({ api, clipId, campaignId, tick, canPost }: { api: Api; clipId: number; campaignId: number | null; tick: number; canPost: boolean }) {
+export function ClipPosts({ api, clipId, campaignId, tick, canPost, platform, blocked }: {
+  api: Api; clipId: number; campaignId: number | null; tick: number; canPost: boolean
+  /** only this platform's posts, and Post… ticks only its accounts */
+  platform?: Platform
+  /** why this clip can't be posted here (unticked / not safe for work), shown on the button */
+  blocked?: string
+}) {
   const [posts, setPosts] = useState<Post[]>([])
   const [dialog, setDialog] = useState(false)
-  const load = () => { api.posts({ clip_id: clipId }).then(setPosts).catch(() => {}) }
-  useEffect(load, [api, clipId, tick, dialog]) // eslint-disable-line react-hooks/exhaustive-deps
+  const load = () => { api.posts({ clip_id: clipId }).then((ps) => setPosts(platform ? ps.filter((p) => p.platform === platform) : ps)).catch(() => {}) }
+  useEffect(load, [api, clipId, tick, dialog, platform]) // eslint-disable-line react-hooks/exhaustive-deps
   // automatic posts in progress: check again until they finish
   useEffect(() => {
     if (!posts.some((p) => p.status === 'posting' || (p.auto && p.status === 'scheduled' && p.due_at <= Date.now() / 1000))) return
@@ -235,13 +246,13 @@ export function ClipPosts({ api, clipId, campaignId, tick, canPost }: { api: Api
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
-        <Label>Posting</Label>
-        <Button size="sm" variant="primary" className="ml-auto" disabled={!canPost} onClick={() => setDialog(true)}
-          title={canPost ? '' : 'The clip has no video yet'}><Send size={13} /> Post…</Button>
+        <Label>{platform ? `Posting on ${PLATFORM_LABEL[platform]}` : 'Posting'}</Label>
+        <Button size="sm" variant="primary" className="ml-auto" disabled={!canPost || !!blocked} onClick={() => setDialog(true)}
+          title={blocked || (canPost ? '' : 'The clip has no video yet')}><Send size={13} /> {platform ? `Post on ${PLATFORM_LABEL[platform]}…` : 'Post…'}</Button>
       </div>
       {posts.length ? posts.map((p) => <PostRow key={p.id} api={api} post={p} onChanged={load} />)
         : <p className="text-xs text-muted">Not posted or queued anywhere yet.</p>}
-      {dialog && <PostDialog api={api} clipIds={[clipId]} campaignId={campaignId} onClose={() => setDialog(false)} />}
+      {dialog && <PostDialog api={api} clipIds={[clipId]} campaignId={campaignId} platform={platform} onClose={() => setDialog(false)} />}
     </div>
   )
 }

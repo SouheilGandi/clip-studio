@@ -12,8 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
-import { PostPanel, RuleChecks } from '@/components/Publish'
-import { ClipPosts } from '@/components/Posting'
+import { PlatformsPanel, RuleChecks } from '@/components/Publish'
 import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
@@ -30,8 +29,13 @@ const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'layout', label: 'Layout', icon: LayoutPanelTop },
   { id: 'images', label: 'Images', icon: ImageIcon },
   { id: 'motion', label: 'Motion', icon: Music },
-  { id: 'post', label: 'Post', icon: MessageSquareText }
+  { id: 'post', label: 'Platforms', icon: MessageSquareText }
 ]
+
+/** True until the Post tab's "each platform has its own tab" tip is dismissed. */
+function newPlatformTabs() {
+  try { return !localStorage.getItem('cs.tip.platform-tabs') } catch { return false }
+}
 
 const STATUS: Record<Clip['status'], { label: string; tone: 'neutral' | 'accent' | 'good' | 'bad' }> = {
   pending: { label: 'waiting', tone: 'neutral' }, rendering: { label: 'processing', tone: 'accent' },
@@ -402,7 +406,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                 <button key={t.id} onClick={() => setTab(t.id)}
                   className={cn('flex flex-col items-center gap-1 py-2.5 text-[11px] cursor-pointer transition-colors',
                     tab === t.id ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
-                  <t.icon size={16} className={tab === t.id ? 'text-accent' : ''} /> {t.label}
+                  <span className="relative"><t.icon size={16} className={tab === t.id ? 'text-accent' : ''} />
+                    {t.id === 'post' && newPlatformTabs() && <span className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-accent" />}</span> {t.label}
                 </button>
               ))}
             </div>
@@ -456,7 +461,12 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   </div>
                   {!!clip.checks?.length && <div className="space-y-1.5 border-t border-line pt-4">
                     <span className="text-xs font-semibold">Campaign rules</span>
-                    <RuleChecks checks={clip.checks} />
+                    <RuleChecks checks={clip.checks.filter((c) => !c.platform)} />
+                    {clip.checks.some((c) => c.platform && !c.ok) && (
+                      <button className="text-[11px] text-warn underline cursor-pointer" onClick={() => setTab('post')}>
+                        Some post texts don't follow a platform's rules yet: open the Post tab
+                      </button>
+                    )}
                   </div>}
                   {clip.status === 'failed' && (
                     <div className="space-y-2 border-t border-line pt-4 text-xs text-bad">
@@ -505,11 +515,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     musicFiles={musicFiles} onMusicFiles={loadMusic} musicFile={musicFile}
                     onApplyAll={applyEverywhere} applying={busy === 'apply'} />
                 )}
-                {tab === 'post' && <>
-                  <ClipPosts api={api} clipId={clip.id} campaignId={job?.campaign_id ?? null} tick={tick} canPost={!!clip.path} />
-                  <div className="border-t border-line" />
-                  <PostPanel api={api} clip={clip} />
-                </>}
+                {tab === 'post' && <PlatformsPanel api={api} clip={clip} job={job ?? null} tick={tick} />}
               </>}
             </div>
           </div>
