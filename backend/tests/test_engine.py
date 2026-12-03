@@ -77,3 +77,32 @@ def test_kill_all_stops_running_downloads(tmp_path, monkeypatch):
     engine.kill_all()
     t.join(10)
     assert not t.is_alive() and _t.time() - t0 < 8 and not engine._live
+
+
+def test_render_x_clip(tmp_path, sample_video):
+    """The X headline version: 1080x1350, same length, temp files cleaned up."""
+    from conftest import FAKE_SEGS
+    from clipstudio import reframe, styles
+    out = tmp_path / "x" / "clip.mp4"
+    engine.render_x_clip(sample_video, FAKE_SEGS, 1.0, 6.0, "He lost everything in one single day", out,
+                         engine.RenderOptions(preset="ultrafast"), style=styles.resolve_style(),
+                         fonts=styles.BUNDLED_FONTS)
+    assert reframe.probe_size(out) == (1080, 1350)
+    assert 4.5 < engine.probe_duration(out) < 7.0
+    assert not list(out.parent.glob("_*"))
+
+
+def test_x_layout():
+    from clipstudio import styles
+    st = styles.resolve_style()
+    wide = engine.x_layout(1920, 1080, "Short hook", st)
+    assert wide["head"] > 0 and wide["vw"] == 1080 and wide["vy"] == wide["head"]
+    assert wide["cap_y"] > wide["vy"] + wide["vh"]          # captions in the band under the video
+    long = engine.x_layout(1920, 1080, "A much longer hook title that needs to wrap over three lines for sure", st)
+    assert long["head"] > wide["head"]
+    none = engine.x_layout(1920, 1080, "", st)
+    assert none["head"] == 0
+    tall = engine.x_layout(1080, 1920, "Hook", st)
+    assert tall["vh"] == 1350 - tall["head"] and tall["vw"] < 1080
+    ass = styles.build_x_ass([], 0, 5, "Hook", st, wide)
+    assert "PlayResY: 1350" in ass and "Style: Head," in ass and "Hook" in ass.splitlines()[-1]

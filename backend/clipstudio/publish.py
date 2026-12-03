@@ -195,8 +195,9 @@ def post_text_file(clip: dict) -> str:
             + (f"\nX\n{p['x']}\n" if p.get("x") else ""))
 
 
-def export_clips(clips: list[tuple[dict, dict]], dest: Path) -> list[Path]:
-    """Copy approved clips (with their post texts) into dest. clips = [(clip, job)]."""
+def export_clips(clips: list[tuple[dict, dict]], dest: Path, x_files: dict | None = None) -> list[Path]:
+    """Copy approved clips (with their post texts) into dest. clips = [(clip, job)].
+    x_files = {clip id: X version}: copied next to the clip as <name>_X.mp4."""
     dest.mkdir(parents=True, exist_ok=True)
     out = []
     for c, job in clips:
@@ -206,6 +207,9 @@ def export_clips(clips: list[tuple[dict, dict]], dest: Path) -> list[Path]:
         name = f"{engine.slug(job.get('title') or 'video', 24)}_{c['idx']:02d}_{engine.slug(c.get('title') or 'clip', 40)}"
         target = dest / f"{name}.mp4"
         shutil.copy2(src, target)
+        xf = (x_files or {}).get(c["id"])
+        if xf and Path(xf).exists():
+            shutil.copy2(xf, dest / f"{name}_X.mp4")
         txt = post_text_file(c)
         if txt:
             (dest / f"{name}.txt").write_text(txt, encoding="utf-8")

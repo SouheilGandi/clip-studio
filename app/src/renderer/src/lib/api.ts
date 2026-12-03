@@ -45,6 +45,7 @@ export interface CampaignRules {
   language: string | null
   captions: boolean | null
   hook_title: boolean | null
+  x_style?: 'headline' | 'vertical'
   logo_required: boolean
   logo_position: LogoPos
   logo_scale: number
@@ -335,6 +336,7 @@ export class Api {
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   setPost = (clipId: number, post: PostTexts) =>
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })
+  xVersion = (clipId: number) => this.req<{ path: string }>(`/clips/${clipId}/x-version`, { method: 'POST' })
   writePosts = (jobId: number, clipIds?: number[]) =>
     this.req<{ written: number }>(`/jobs/${jobId}/post-texts`, { method: 'POST', body: JSON.stringify({ clip_ids: clipIds ?? null }) })
   exportClips = (target: { campaign_id?: number | null; job_id?: number; clip_ids?: number[] }) =>
