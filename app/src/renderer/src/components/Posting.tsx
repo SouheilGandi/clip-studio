@@ -303,7 +303,9 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
     setBusy(tokenFor.id)
     try {
       const a = await api.instagramToken(tokenFor.id, tokenFor.token.trim())
-      toast(`${a.name} connected: it posts Reels by itself now`)
+      toast(a.connected_count && a.connected_count > 1
+        ? `${a.connected_count} Instagram accounts connected with this token: they post Reels by themselves now`
+        : `${a.name} connected: it posts Reels by itself now`)
       setTokenFor(null)
       refresh()
     } catch (e) { toast.error(e) } finally { setBusy(null) }
@@ -358,7 +360,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
               </div>
               {tokenFor?.id === a.id && (
                 <div className="mt-2 flex gap-2 pl-[108px]">
-                  <Input autoFocus type="password" className="h-8" placeholder="Paste the access token from Meta's dashboard (see the guide below)"
+                  <Input autoFocus type="password" className="h-8" placeholder="Paste the token from your Meta app (see the guide below)"
                     value={tokenFor.token} onChange={(e) => setTokenFor({ ...tokenFor, token: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveToken()} />
                   <Button size="sm" variant="primary" disabled={busy === a.id || !tokenFor.token.trim()} onClick={saveToken}>
                     {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Connect
@@ -395,12 +397,12 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
             <>In <b>Clients</b> → Create client → type <b>Desktop app</b> → name "Clip Studio" → Create. Copy the Client ID and Client secret into the boxes above and Save.</>,
             <>Add your YouTube account above and press <b>Connect with Google</b>. Pick the channel's Google account and allow access.</>
           ]} />
-          <Guide title="How to get an Instagram token (once per account, about 5 minutes)" steps={[
-            <>Your Instagram must be a Business or Creator account (yours are Business: good).</>,
-            <>Open <A href="https://developers.facebook.com/apps/creation/">Meta for Developers: create app</A> → use case <b>Manage messaging & content on Instagram</b> → name "Clip Studio" → create (no business portfolio needed).</>,
-            <>In the app: <b>Instagram</b> → <b>API setup with Instagram login</b> → section "Generate access tokens" → <b>Add account</b> and log in with the Instagram account. Do it for each of your accounts.</>,
-            <>Press <b>Generate token</b> next to the account, tick "I understand", copy the token.</>,
-            <>Back here, press <b>Connect (paste token)</b> on that Instagram account and paste it. The app renews it by itself before it runs out.</>
+          <Guide title="How to get an Instagram token (once, about 10 minutes)" steps={[
+            <>Your Instagram accounts must be Business or Creator (yours are Business: good).</>,
+            <>Open <A href="https://developers.facebook.com/apps/creation/">Meta for Developers: create app</A> → use case <b>Manage messaging & content on Instagram</b> → name "Clip Studio".</>,
+            <>In the use case, open <b>API setup with Unified login</b>. Attach a <b>business portfolio</b> (create one if you have none: free, just a name and email).</>,
+            <>Press <b>Create a new configuration</b> (General, system user token, never expires) and pick <b>all your Instagram accounts</b> as assets.</>,
+            <>Generate the token and copy it. Back here, press <b>Connect (paste token)</b> on one Instagram account and paste it: every account the token covers gets connected.</>
           ]} />
         </div>
       </CardBody>

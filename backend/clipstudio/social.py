@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.error
@@ -28,7 +29,8 @@ YT_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 YT_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 
 IG_VERSION = "v23.0"
-IG_GRAPH = f"https://graph.instagram.com/{IG_VERSION}"
+IG_GRAPH = f"https://graph.instagram.com/{IG_VERSION}"   # tokens from "Instagram login" (start with IG)
+FB_GRAPH = f"https://graph.facebook.com/{IG_VERSION}"    # Facebook / Unified login tokens (system user, EAA...)
 IG_REFRESH = "https://graph.instagram.com/refresh_access_token"
 
 CHUNK = 8 * 1024 * 1024
@@ -182,7 +184,29 @@ def youtube_upload(token: str, file: Path, title: str, description: str,
 
 
 # ------------------------------------------------------------------ Instagram
+def graph_for(token: str) -> str:
+    """Which Meta address a token belongs to: Instagram-login tokens start with "IG",
+    Facebook / Unified login tokens (e.g. system user tokens) don't."""
+    return IG_GRAPH if token.strip().upper().startswith("IG") else FB_GRAPH
+
+
+def clean_token(raw: str) -> str:
+    """A token as pasted: drop spaces / line breaks / quotes picked up while copying, and
+    take it out of a pasted URL or "access_token=..." / "Bearer ..." text."""
+    t = (raw or "").strip().strip('"\'')
+    m = re.search(r"access_token=([^&#\s]+)", t)
+    if m:
+        t = urllib.parse.unquote(m.group(1))
+    t = re.sub(r"^(bearer|oauth)\s+", "", t, flags=re.I)
+    return re.sub(r"\s+", "", t).strip('"\'')
+
+
+def _other(graph: str) -> str:
+    return FB_GRAPH if graph == IG_GRAPH else IG_GRAPH
+
+
 def instagram_me(token: str) -> dict:
+    """The account an Instagram-login token belongs to."""
     st, _h, body = http("GET", f"{IG_GRAPH}/me", params={"fields": "user_id,username,account_type", "access_token": token})
     d = _ok(st, body, "Instagram account")
     uid = d.get("user_id") or d.get("id")
@@ -191,9 +215,79 @@ def instagram_me(token: str) -> dict:
     return {"ig_user_id": str(uid), "username": d.get("username") or "", "account_type": d.get("account_type") or ""}
 
 
+def instagram_accounts(token: str) -> list[dict]:
+    """Every Instagram professional account a token can post to: [{ig_user_id, username, graph}].
+    One Facebook / Unified login token (system user) can cover several accounts. Tries the
+    address the token's prefix points to, then the other one (Meta's prefixes vary)."""
+    first = graph_for(token)
+    try:
+        found = _accounts_on(first, token)
+        if found or first == FB_GRAPH:
+            return found
+    except SocialError as e:
+        err = e
+    else:
+        err = None
+    try:
+        return _accounts_on(_other(first), token)
+    except SocialError:
+        if err:
+            raise err
+        return []
+
+
+def _accounts_on(graph: str, token: str) -> list[dict]:
+    if graph == IG_GRAPH:
+        return [{**instagram_me(token), "graph": IG_GRAPH}]
+    found: dict[str, dict] = {}
+    errors = []
+
+    def add(items) -> None:
+        for x in items or []:
+            if isinstance(x, dict) and x.get("id"):
+                found.setdefault(str(x["id"]), {"ig_user_id": str(x["id"]), "username": x.get("username") or "", "graph": FB_GRAPH})
+
+    ig = "{id,username}"
+    # accounts linked to Facebook Pages the token manages
+    st, _h, body = http("GET", f"{FB_GRAPH}/me/accounts", params={
+        "fields": f"instagram_business_account{ig}", "limit": "100", "access_token": token})
+    if st < 300:
+        add([p.get("instagram_business_account") for p in _json(body).get("data", [])])
+    else:
+        errors.append(_error_text(st, body))
+    # accounts owned by / shared with the business portfolio (system users, Unified login)
+    st, _h, body = http("GET", f"{FB_GRAPH}/me/businesses", params={
+        "fields": f"instagram_business_accounts{ig},owned_instagram_accounts{ig}", "limit": "50", "access_token": token})
+    if st < 300:
+        for b in _json(body).get("data", []):
+            for edge in ("instagram_business_accounts", "owned_instagram_accounts"):
+                add((b.get(edge) or {}).get("data"))
+    else:
+        errors.append(_error_text(st, body))
+    if not found and errors and len(errors) == 2 and all("token" in e.lower() for e in errors):
+        raise SocialError(errors[0])
+    return list(found.values())
+
+
+def instagram_account(token: str, ig_user_id: str) -> dict:
+    """Check that a token can reach one Instagram account (by its id)."""
+    first = graph_for(token)
+    for g in (first, _other(first)):
+        st, _h, body = http("GET", f"{g}/{ig_user_id}", params={"fields": "id,username", "access_token": token})
+        if st < 300:
+            d = _json(body)
+            return {"ig_user_id": str(d.get("id") or ig_user_id), "username": d.get("username") or "", "graph": g}
+        if g == first:
+            err = _error_text(st, body)
+    raise SocialError(f"Instagram account: {err}")
+
+
 def instagram_refresh(auth: dict, save: Callable[[dict], None]) -> str:
-    """Long-lived tokens last 60 days; refresh about every 20 days so they never run out."""
+    """Long-lived tokens last 60 days; refresh about every 20 days so they never run out.
+    System user tokens (Facebook / Unified login) never expire: nothing to do."""
     tok = auth.get("access_token", "")
+    if (auth.get("graph") or graph_for(tok)) != IG_GRAPH:
+        return tok
     if time.time() - float(auth.get("refreshed_at") or 0) < 20 * 86400:
         return tok
     st, _h, body = http("GET", IG_REFRESH, params={"grant_type": "ig_refresh_token", "access_token": tok})
@@ -208,9 +302,11 @@ def instagram_refresh(auth: dict, save: Callable[[dict], None]) -> str:
 
 def instagram_reel(token: str, ig_user_id: str, file: Path, caption: str,
                    progress: Callable[[float], None] = lambda f: None,
-                   sleep: Callable[[float], None] | None = None, wait_s: float = 600) -> dict:
+                   sleep: Callable[[float], None] | None = None, wait_s: float = 600,
+                   graph: str | None = None) -> dict:
     """Upload a Reel from this computer and publish it. Returns {"id", "url"}."""
-    st, _h, body = http("POST", f"{IG_GRAPH}/{ig_user_id}/media", form={
+    G = graph or graph_for(token)
+    st, _h, body = http("POST", f"{G}/{ig_user_id}/media", form={
         "media_type": "REELS", "upload_type": "resumable", "caption": caption[:2200],
         "share_to_feed": "true", "access_token": token})
     d = _ok(st, body, "Instagram")
@@ -227,7 +323,7 @@ def instagram_reel(token: str, ig_user_id: str, file: Path, caption: str,
     # Instagram processes the video before it can be published
     deadline = time.time() + wait_s
     while True:
-        st, _h, body = http("GET", f"{IG_GRAPH}/{container}", params={"fields": "status_code,status", "access_token": token})
+        st, _h, body = http("GET", f"{G}/{container}", params={"fields": "status_code,status", "access_token": token})
         s = _ok(st, body, "Instagram")
         code = s.get("status_code")
         if code in ("FINISHED", "PUBLISHED"):
@@ -237,11 +333,11 @@ def instagram_reel(token: str, ig_user_id: str, file: Path, caption: str,
         if time.time() > deadline:
             raise SocialError("Instagram took too long to process the video, try again later")
         (sleep or _sleep)(5)
-    st, _h, body = http("POST", f"{IG_GRAPH}/{ig_user_id}/media_publish", form={"creation_id": container, "access_token": token})
+    st, _h, body = http("POST", f"{G}/{ig_user_id}/media_publish", form={"creation_id": container, "access_token": token})
     media = _ok(st, body, "Instagram publish").get("id")
     url = ""
     if media:
-        st, _h, body = http("GET", f"{IG_GRAPH}/{media}", params={"fields": "permalink", "access_token": token})
+        st, _h, body = http("GET", f"{G}/{media}", params={"fields": "permalink", "access_token": token})
         url = _json(body).get("permalink", "") if st < 300 else ""
     progress(1.0)
     return {"id": media or "", "url": url}

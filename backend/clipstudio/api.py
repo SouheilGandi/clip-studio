@@ -138,6 +138,7 @@ class NewPosts(BaseModel):
 
 class InstagramToken(BaseModel):
     token: str = Field(min_length=20, max_length=2000)  # from Meta's developer dashboard
+    ig_user_id: str = ""             # which account, when the token covers several and can't tell
 
 
 class PostEdit(BaseModel):
@@ -668,19 +669,47 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
 
     @app.post("/accounts/{aid}/instagram-token")
     def instagram_token(aid: int, body: InstagramToken):
+        """Connect Instagram with a token from Meta's dashboard. One system user token
+        (Unified login) can cover several accounts: the others are added and connected too."""
         acc = db.account(aid)
         if not acc or acc["platform"] != "instagram":
             raise HTTPException(404, "Instagram account not found")
-        tok = body.token.strip()
+        tok = social.clean_token(body.token)
         try:
-            me = social.instagram_me(tok)
+            if body.ig_user_id.strip():
+                found = [social.instagram_account(tok, body.ig_user_id.strip())]
+            else:
+                found = social.instagram_accounts(tok)
         except social.SocialError as e:
-            raise HTTPException(400, f"That token didn't work: {e}")
-        db.set_account_auth(aid, {"access_token": tok, "ig_user_id": me["ig_user_id"], "refreshed_at": time.time()}, me)
-        if me.get("username"):
-            db.rename_account(aid, "@" + me["username"])
+            hint = (" The token looks cut off: on Meta's page use the copy button next to the token, "
+                    "or generate a new one, then paste it again.") if "parse" in str(e).lower() else ""
+            raise HTTPException(400, f"That token didn't work: {e}.{hint}")
+        if not found:
+            raise HTTPException(400, "The token works, but it can't reach any Instagram account. In the Meta "
+                                     "configuration, add your Instagram accounts as assets, then generate the token again.")
+        norm = lambda n: (n or "").lower().lstrip("@").strip()  # noqa: E731
+        others = [a for a in db.accounts() if a["platform"] == "instagram" and a["id"] != aid]
+        # this account: the found one with the same name, else the first one not used by another account
+        taken = {(o.get("auth") or {}).get("ig_user_id") for o in others}
+        mine = next((f for f in found if norm(f["username"]) == norm(acc["name"])), None) \
+            or next((f for f in found if f["ig_user_id"] not in taken), found[0])
+        now = time.time()
+
+        def link(target_id: int, f: dict) -> None:
+            db.set_account_auth(target_id, {"access_token": tok, "ig_user_id": f["ig_user_id"], "refreshed_at": now,
+                                              "graph": f.get("graph") or social.graph_for(tok)},
+                                {"username": f["username"], "ig_user_id": f["ig_user_id"]})
+            if f.get("username"):
+                db.rename_account(target_id, "@" + f["username"])
+        link(aid, mine)
+        for f in found:
+            if f is mine:
+                continue
+            same = next((o for o in others if (o.get("auth") or {}).get("ig_user_id") == f["ig_user_id"]
+                         or norm(o["name"]) == norm(f["username"])), None)
+            link(same["id"] if same else db.add_account("instagram", "@" + (f["username"] or f["ig_user_id"])), f)
         hub.publish({"type": "posts"})
-        return _account_out(db.account(aid))
+        return {**_account_out(db.account(aid)), "connected_count": len(found)}
 
     @app.post("/accounts/{aid}/disconnect")
     def disconnect_account(aid: int):
