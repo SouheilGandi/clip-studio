@@ -389,6 +389,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(ev) + "\n"
 
 
+def add_watermark(ass: str, text: str, opacity: float = 0.35, size: float = 0.022, position: str = "bottom",
+                  frame: tuple[int, int] = (OUT_W, OUT_H), font: str = "Arial") -> str:
+    """Add a small text watermark (shown the whole clip) to an .ass file. `size` is the text
+    height as a fraction of the frame height, `position` bottom | top (centred)."""
+    text = (text or "").strip()
+    if not text:
+        return ass
+    fw, fh = frame
+    px = max(14, int(fh * size))
+    alpha = max(0, min(255, round((1 - max(0.05, min(1.0, opacity))) * 255)))
+    y = int(fh * (0.86 if position != "top" else 0.045))
+    style = (f"Style: Wm,{font},{px},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,"
+             f"{max(1, px // 14)},0,5,40,40,0,1")
+    ass = ass.replace("\n\n[Events]", f"\n{style}\n\n[Events]", 1)
+    return ass.rstrip("\n") + (f"\nDialogue: 2,{ass_t(0)},9:59:59.00,Wm,,0,0,0,,"
+                                f"{{\\an5\\pos({fw // 2},{y})\\alpha&H{alpha:02X}&}}{ass_escape(text)}\n")
+
+
 # ----------------------------------------------------------------- X "headline post" (.ass)
 X_TEXT_W = 960        # usable width of the headline bar (1080 minus margins)
 X_CHAR_W = 0.6        # average character width of the bold title fonts, in font sizes

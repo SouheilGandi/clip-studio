@@ -273,6 +273,10 @@ class RenderOptions:
     logo_pos: str = "tr"          # tl | tr | bl | br
     logo_scale: float = 0.12      # logo width as a fraction of the frame width
     logo_opacity: float = 1.0
+    watermark: str = ""           # small text burned on the whole clip ("" = none)
+    watermark_opacity: float = 0.35
+    watermark_size: float = 0.022  # text height as a fraction of the frame height
+    watermark_pos: str = "bottom"  # bottom | top
     cam: Optional[dict] = None    # split mode: webcam box in the source, {x, y, w, h} as 0-1 fractions
     split: float = 0.4            # split mode: share of the height given to the webcam
     overlays: list = field(default_factory=list)  # images: {path, x, y (centre 0-1), w (0-1), opacity, s, e}
@@ -791,6 +795,14 @@ def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: C
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", out], cancel)
 
 
+def with_watermark(ass: str, opts: RenderOptions, frame: tuple[int, int], style: Optional[dict] = None) -> str:
+    """The .ass text with the campaign's text watermark added (when it has one)."""
+    if not opts.watermark:
+        return ass
+    return styles.add_watermark(ass, opts.watermark, opts.watermark_opacity, opts.watermark_size,
+                                opts.watermark_pos, frame, (style or {}).get("font") or opts.font)
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
@@ -861,7 +873,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         bed = motion.bed_track(dur_out, style, pts, spoken, music)
         if bed is not None:
             motion.write_wav(out / bed_name, bed)
-        (out / ass_name).write_text(styles.build_ass(chunks, s, e, title if opts.title else "", style, opts.captions),
+        (out / ass_name).write_text(with_watermark(styles.build_ass(chunks, s, e, title if opts.title else "", style,
+                                                                    opts.captions), opts, (OUT_W, OUT_H), style),
                                     encoding="utf-8")
         if opts.upscale and upscaler is not None:
             if upscale_video(tmp, upscaler, cancel):  # the picture is now twice as big: same fractions, more pixels
@@ -897,7 +910,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         else:
             layout = chains[0]
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
-        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title)) else "null"
+        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark) else "null"
         final = out_path.name
         specs = image_specs(opts)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
@@ -982,8 +995,8 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
         bw, bh = _even(min(W - bx, bars["w"] * W)), _even(min(H - by, bars["h"] * H))
         lay = x_layout(bw, bh, headline, style)
-        (out / ass_name).write_text(styles.build_x_ass(chunks, s, e, headline, style, lay, opts.captions),
-                                    encoding="utf-8")
+        (out / ass_name).write_text(with_watermark(styles.build_x_ass(chunks, s, e, headline, style, lay, opts.captions),
+                                                   opts, (X_W, X_H), style), encoding="utf-8")
         bar = "0x" + str(style.get("title_bg") or "#FFFFFF").lstrip("#")
         graph = (f"[0:v]crop={bw}:{bh}:{bx}:{by},split[a][b];"
                  f"[a]scale=270:338:force_original_aspect_ratio=increase,crop=270:338,gblur=sigma=14,"
