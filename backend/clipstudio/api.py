@@ -683,6 +683,9 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         except social.SocialError as e:
             hint = (" The token looks cut off: on Meta's page use the copy button next to the token, "
                     "or generate a new one, then paste it again.") if "parse" in str(e).lower() else ""
+            if "can't reach any instagram" in str(e).lower():
+                hint = (" Generate it from the Instagram step on Meta's page (Add account, then Generate token, "
+                        "logged in with the Instagram account), not from a Facebook profile or Page.")
             raise HTTPException(400, f"That token didn't work: {e}.{hint}")
         if not found:
             raise HTTPException(400, "The token works, but it can't reach any Instagram account. In the Meta "
