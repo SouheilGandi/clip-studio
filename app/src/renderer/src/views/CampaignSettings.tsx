@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CloudCheck, FileText, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
-import { Api, Campaign, CampaignRules, LogoPos } from '@/lib/api'
+import { ALL_PLATFORMS, Api, Campaign, CampaignRules, EMPTY_PLATFORM_RULES, LogoPos, Platform, PlatformRules, Strictness } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
-import { CampaignPostingCard } from '@/components/Posting'
+import { CampaignPostingCard, PLATFORM_LABEL } from '@/components/Posting'
 import { Input, Label, Select, Textarea } from '@/components/ui/field'
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i
@@ -79,8 +79,8 @@ function LogoCard({ api, campaign, rules, setRules }: {
         if (f) upload(window.desktop.pathForFile(f)); else setErr('Drop a PNG, JPG or WEBP image')
       }}>
       <CardHeader className="flex items-center gap-3">
-        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-bold text-accent">3</span>
-        <CardTitle>Logo</CardTitle>
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-bold text-accent">4</span>
+        <CardTitle>Logo & watermark</CardTitle>
         <span className="ml-auto text-xs text-muted">Shown on every clip of this campaign</span>
       </CardHeader>
       <CardBody className="grid grid-cols-[120px_1fr] gap-5">
@@ -91,6 +91,12 @@ function LogoCard({ api, campaign, rules, setRules }: {
             <img src={api.logoUrl(campaign.id, campaign.updated_at)} alt="logo"
               className={cn('absolute object-contain', pos.cls)}
               style={{ width: `${rules.logo_scale * 100}%`, opacity: rules.logo_opacity }} />
+          )}
+          {!!rules.watermark_text && (
+            <div className="absolute inset-x-0 flex -translate-y-1/2 justify-center text-[6px] font-bold text-white"
+              style={{ top: rules.watermark_position === 'top' ? '4.5%' : '86%', opacity: rules.watermark_opacity ?? 0.35 }}>
+              {rules.watermark_text}
+            </div>
           )}
         </div>
         <div className="space-y-4">
@@ -133,7 +139,128 @@ function LogoCard({ api, campaign, rules, setRules }: {
                 onChange={(e) => setRules({ ...rules, logo_opacity: Number(e.target.value) / 100 })} />
             </div>
           </div>
+          <div className="space-y-3 border-t border-line pt-4">
+            <div>
+              <Label hint="Small text burned on every clip, e.g. a username. Leave empty for none.">Text watermark</Label>
+              <Input value={rules.watermark_text ?? ''} placeholder="e.g. mybrand" onChange={(e) => setRules({ ...rules, watermark_text: e.target.value })} />
+            </div>
+            {!!rules.watermark_text && (
+              <div className="grid grid-cols-3 gap-4">
+                <div>
+                  <Label>Opacity · {Math.round((rules.watermark_opacity ?? 0.35) * 100)}%</Label>
+                  <input type="range" min={10} max={100} value={Math.round((rules.watermark_opacity ?? 0.35) * 100)} className="w-full accent-[var(--color-accent)]"
+                    onChange={(e) => setRules({ ...rules, watermark_opacity: Number(e.target.value) / 100 })} />
+                </div>
+                <div>
+                  <Label>Size · {((rules.watermark_size ?? 0.022) * 100).toFixed(1)}% of height</Label>
+                  <input type="range" min={10} max={60} value={Math.round((rules.watermark_size ?? 0.022) * 1000)} className="w-full accent-[var(--color-accent)]"
+                    onChange={(e) => setRules({ ...rules, watermark_size: Number(e.target.value) / 1000 })} />
+                </div>
+                <div>
+                  <Label>Position</Label>
+                  <Select value={rules.watermark_position ?? 'bottom'} onChange={(e) => setRules({ ...rules, watermark_position: e.target.value as 'bottom' | 'top' })}>
+                    <option value="bottom">Bottom</option>
+                    <option value="top">Top</option>
+                  </Select>
+                </div>
+              </div>
+            )}
+          </div>
           {err && <p className="text-xs text-bad">{err}</p>}
+        </div>
+      </CardBody>
+    </Card>
+  )
+}
+
+const STRICTNESS: { id: Strictness; label: string }[] = [
+  { id: 'strict', label: 'Strict: safe for work only' },
+  { id: 'normal', label: 'Normal' },
+  { id: 'relaxed', label: 'Relaxed: edgier clips are fine' }
+]
+
+/** Where the clips go, and the caption rules / strictness of each of those platforms. */
+function PlatformsCard({ rules, setRules }: { rules: CampaignRules; setRules: (r: CampaignRules) => void }) {
+  const picked = rules.platforms ?? []
+  const shown = picked.length ? picked : ALL_PLATFORMS
+  const [open, setOpen] = useState<Platform>(shown[0])
+  const cur = shown.includes(open) ? open : shown[0]
+  const pr: PlatformRules = { ...EMPTY_PLATFORM_RULES, ...(rules.platform_rules?.[cur] ?? {}) }
+  const setPr = (patch: Partial<PlatformRules>) =>
+    setRules({ ...rules, platform_rules: { ...(rules.platform_rules ?? {}), [cur]: { ...pr, ...patch } } })
+  const toggle = (p: Platform) => {
+    const on = picked.includes(p)
+    const next = ALL_PLATFORMS.filter((x) => (x === p ? !on : picked.includes(x)))
+    setRules({ ...rules, platforms: next })
+  }
+  return (
+    <Card>
+      <CardHeader className="flex items-center gap-3">
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-bold text-accent">3</span>
+        <CardTitle>Platforms</CardTitle>
+        <span className="ml-auto text-xs text-muted">Every clip gets a version and post text for each one</span>
+      </CardHeader>
+      <CardBody className="space-y-4">
+        <div>
+          <Label hint={picked.length ? 'Untick a platform on a single clip in its Post tab' : 'None ticked = all platforms'}>Clips go to</Label>
+          <div className="flex flex-wrap gap-1.5">
+            {ALL_PLATFORMS.map((p) => (
+              <button key={p} onClick={() => toggle(p)}
+                className={cn('rounded-full border px-3 py-1 text-xs cursor-pointer',
+                  picked.includes(p) ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')}>
+                {PLATFORM_LABEL[p]}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" checked={!!rules.key_names} onChange={(e) => setRules({ ...rules, key_names: e.target.checked })} className="accent-[var(--color-accent)]" />
+          Post texts must name the people / show in the video (found per project, you can edit them)
+        </label>
+        <div className="rounded-lg border border-line">
+          <div className="flex border-b border-line">
+            {shown.map((p) => (
+              <button key={p} onClick={() => setOpen(p)}
+                className={cn('px-3.5 py-2 text-xs cursor-pointer', p === cur ? 'border-b-2 border-accent text-ink' : 'text-muted hover:text-ink')}>
+                {PLATFORM_LABEL[p]}
+                {(rules.platform_rules?.[p]?.strictness ?? 'normal') === 'strict' && <span className="ml-1 text-warn">●</span>}
+              </button>
+            ))}
+            <span className="ml-auto self-center pr-3 text-[11px] text-muted">Only for {PLATFORM_LABEL[cur]}, on top of step 2</span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 p-3">
+            <div>
+              <Label hint="One per line, only in this platform's post text">Must tag</Label>
+              <ListInput value={pr.mentions} onChange={(v) => setPr({ mentions: v })} placeholder="@handle" />
+            </div>
+            <div>
+              <Label hint="One per line">Hashtags</Label>
+              <ListInput value={pr.hashtags} onChange={(v) => setPr({ hashtags: v })} placeholder="#tag" />
+            </div>
+            <div>
+              <Label hint="One per line, words this platform flags">Words to avoid</Label>
+              <ListInput value={pr.banned} onChange={(v) => setPr({ banned: v })} placeholder="link&#10;follow" />
+            </div>
+            <div>
+              <Label hint="One per line">Other rules</Label>
+              <ListInput value={pr.notes} onChange={(v) => setPr({ notes: v })} placeholder="Captions required" />
+            </div>
+            <div>
+              <Label hint="Strict: the AI flags clips that aren't safe for work and holds them back here">Content</Label>
+              <Select value={pr.strictness} onChange={(e) => setPr({ strictness: e.target.value as Strictness })}>
+                {STRICTNESS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </Select>
+            </div>
+            {cur === 'x' && (
+              <div>
+                <Label hint="What video goes to X">Clip format on X</Label>
+                <Select value={rules.x_style ?? 'vertical'} onChange={(e) => setRules({ ...rules, x_style: e.target.value as 'headline' | 'vertical' })}>
+                  <option value="vertical">Same vertical 9:16 clip</option>
+                  <option value="headline">Headline post (4:5): hook title bar on top, whole video below</option>
+                </Select>
+              </div>
+            )}
+          </div>
         </div>
       </CardBody>
     </Card>
@@ -270,13 +397,6 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
               <Label>Hook title at the top</Label>
               <TriState value={rules.hook_title} onChange={(v) => set('hook_title', v)} yes="Show it" no="Not allowed" />
             </div>
-            <div className="col-span-2">
-              <Label hint="Used when a clip goes to an X account, and added to exports when the campaign posts to X">Clips on X</Label>
-              <Select value={rules.x_style ?? 'headline'} onChange={(e) => set('x_style', e.target.value as 'headline' | 'vertical')}>
-                <option value="headline">Headline post (4:5): hook title in a bar on top, whole video below</option>
-                <option value="vertical">Same vertical 9:16 clip as TikTok</option>
-              </Select>
-            </div>
           </div>
           <div>
             <Label hint="Told to the AI when it picks moments">What to clip</Label>
@@ -289,7 +409,7 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
               <ListInput value={rules.banned} onChange={(v) => set('banned', v)} placeholder="politics&#10;competitor names" />
             </div>
             <div>
-              <Label hint="One per line">Must mention / tag</Label>
+              <Label hint="One per line, in every post text on every platform">Must mention / tag</Label>
               <ListInput value={rules.required_mentions} onChange={(v) => set('required_mentions', v)} placeholder="@brand" />
             </div>
             <div>
@@ -308,6 +428,7 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
         </CardBody>
       </Card>
 
+      <PlatformsCard rules={rules} setRules={setRules} />
       <LogoCard api={api} campaign={campaign} rules={rules} setRules={setRules} />
       <CampaignPostingCard api={api} campaign={campaign} />
 

@@ -55,9 +55,26 @@ export interface CampaignRules {
   banned: string[]
   picking_guidance: string
   other_rules: string[]
+  /** where the campaign's clips go ([] = every platform) */
+  platforms?: Platform[]
+  /** extra caption rules per platform, on top of the ones for every platform */
+  platform_rules?: Partial<Record<Platform, PlatformRules>>
+  /** post texts must name the people / show of the video (the project's names) */
+  key_names?: boolean
+  watermark_text?: string
+  watermark_opacity?: number
+  watermark_size?: number
+  watermark_position?: 'bottom' | 'top'
 }
 
+export type Strictness = 'relaxed' | 'normal' | 'strict'
+export interface PlatformRules { mentions: string[]; hashtags: string[]; banned: string[]; notes: string[]; strictness: Strictness }
+export const EMPTY_PLATFORM_RULES: PlatformRules = { mentions: [], hashtags: [], banned: [], notes: [], strictness: 'normal' }
+
 export type Platform = 'tiktok' | 'instagram' | 'youtube' | 'x'
+export const ALL_PLATFORMS: Platform[] = ['tiktok', 'instagram', 'youtube', 'x']
+/** The platforms a campaign's clips go to (every platform when it doesn't say). */
+export const targetsOf = (rules?: CampaignRules | null): Platform[] => (rules?.platforms?.length ? rules.platforms : ALL_PLATFORMS)
 export const PLATFORMS: { id: Platform; label: string }[] = [
   { id: 'tiktok', label: 'TikTok' },
   { id: 'instagram', label: 'Instagram Reels' },
@@ -127,8 +144,17 @@ export interface Clip {
   job_source?: string
 }
 
-export interface RuleCheck { rule: string; ok: boolean; detail: string }
-export interface PostTexts { tiktok: string; instagram: string; youtube_title: string; youtube: string; x?: string }
+export interface RuleCheck { rule: string; ok: boolean; detail: string; platform?: Platform | null }
+export interface PostTexts {
+  tiktok: string; instagram: string; youtube_title: string; youtube: string; x?: string
+  /** the AI's safe-for-work call on the clip (null = not judged yet) */
+  sfw?: boolean | null
+  sfw_reason?: string
+  /** platforms this clip does not go to */
+  off?: Platform[]
+  /** strict platforms you allowed although the AI flagged the clip */
+  allow?: Platform[]
+}
 
 /** Best AI score first; clips without a score keep their original order at the end. */
 export function byScore(a: Clip, b: Clip) {
@@ -225,6 +251,8 @@ export interface ClipLook {
   show_captions: boolean
   show_title: boolean
   logo: { pos: LogoPos; scale: number; opacity: number } | null
+  /** the campaign's text watermark (rules), burned on every clip */
+  watermark?: { text: string; opacity: number; size: number; pos: 'bottom' | 'top' } | null
   /** the background music file this clip uses (style.music resolved, "random" picks one per clip) */
   music_file?: string | null
 }
@@ -336,7 +364,12 @@ export class Api {
   assetUrl = (file: string) => `${this.base}/assets/${encodeURIComponent(file)}`
   setPost = (clipId: number, post: PostTexts) =>
     this.req<Clip>(`/clips/${clipId}/post`, { method: 'PUT', body: JSON.stringify(post) })
-  xVersion = (clipId: number) => this.req<{ path: string }>(`/clips/${clipId}/x-version`, { method: 'POST' })
+  xVersion = (clipId: number, headline = false) =>
+    this.req<{ path: string }>(`/clips/${clipId}/x-version${headline ? '?headline=true' : ''}`, { method: 'POST' })
+  keyNames = (jobId: number) => this.req<{ names: string[] }>(`/jobs/${jobId}/key-names`)
+  setKeyNames = (jobId: number, names: string[]) =>
+    this.req<{ names: string[] }>(`/jobs/${jobId}/key-names`, { method: 'PUT', body: JSON.stringify({ names }) })
+  detectKeyNames = (jobId: number) => this.req<{ names: string[] }>(`/jobs/${jobId}/key-names/detect`, { method: 'POST' })
   writePosts = (jobId: number, clipIds?: number[]) =>
     this.req<{ written: number }>(`/jobs/${jobId}/post-texts`, { method: 'POST', body: JSON.stringify({ clip_ids: clipIds ?? null }) })
   exportClips = (target: { campaign_id?: number | null; job_id?: number; clip_ids?: number[] }) =>

@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Callable
 
 LOGO_POSITIONS = ("tl", "tr", "bl", "br")
+PLATFORMS = ("tiktok", "instagram", "youtube", "x")
+STRICTNESS = ("relaxed", "normal", "strict")   # strict = must be safe for work / brand safe
+WATERMARK_POSITIONS = ("bottom", "top")
+PLATFORM_RULE_KEYS = ("mentions", "hashtags", "banned", "notes")
 
 DEFAULT_RULES: dict = {
     "summary": "",            # one or two lines, shown on the campaign card
@@ -31,7 +35,16 @@ DEFAULT_RULES: dict = {
     "other_rules": [],        # anything else worth keeping in front of the user
     "style": {},              # caption / hook title style for every clip (styles.py), partial
     "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split}
-    "x_style": "headline",    # what goes to X: "headline" (4:5, hook title bar on top) | "vertical" (the 9:16 clip)
+    "x_style": "vertical",    # what goes to X: "vertical" (the 9:16 clip) | "headline" (4:5, hook title bar on top)
+    "platforms": [],          # where the campaign's clips go ([] = all platforms)
+    # extra rules per platform, on top of the ones above:
+    # {platform: {mentions, hashtags, banned, notes, strictness}}
+    "platform_rules": {},
+    "key_names": False,       # post texts must name the people / show in the video (project key names)
+    "watermark_text": "",     # text burned on every clip ("" = none)
+    "watermark_opacity": 0.35,
+    "watermark_size": 0.022,  # text height as a fraction of the frame height
+    "watermark_position": "bottom",
 }
 X_STYLES = ("headline", "vertical")
 
@@ -47,7 +60,8 @@ Reply with ONLY one JSON object, no text around it, with exactly these keys:
   "language": "en"/"fr"/... if a language is required, else null,
   "captions": true if captions/subtitles are required, false if forbidden, else null,
   "hook_title": true if an on-screen title/hook text is required, false if forbidden, else null,
-  "logo_required": true if a logo, watermark or brand mark must be shown on the clip,
+  "logo_required": true if an image logo / brand mark must be shown on the clip (a text watermark goes in
+                   "watermark_text" instead),
   "logo_position": one of "tl","tr","bl","br" if the rules say where (top-left, top-right,
                    bottom-left, bottom-right), else "tr",
   "required_mentions": ["@handles, brand names or links that must be mentioned or tagged"],
@@ -56,9 +70,27 @@ Reply with ONLY one JSON object, no text around it, with exactly these keys:
   "picking_guidance": "what kind of moments the clips must focus on, written as an
                        instruction for the person picking moments from the video",
   "other_rules": ["every other rule worth remembering (posting, formatting, deadlines, platforms)"],
-  "x_style": "vertical" if the rules require vertical 9:16 videos on X (Twitter), else "headline"
+  "x_style": "headline" if the rules ask for a 4:5 / square / headline-style post on X (Twitter), else "vertical",
+  "platforms": ["the platforms the clips are for, from: tiktok, instagram, youtube, x"] or [] if not said,
+  "platform_rules": {{
+     "<platform>": {{
+        "mentions": ["@handles or names that must be tagged in the caption on THIS platform only"],
+        "hashtags": ["#hashtags required on THIS platform only"],
+        "banned": ["words to avoid in the caption on THIS platform (e.g. words the platform flags)"],
+        "notes": ["other rules for THIS platform only"],
+        "strictness": "strict" if content on this platform must be safe for work / brand safe,
+                      "relaxed" if the rules say edgier content is fine there, else "normal"
+     }}
+  }} (only platforms the rules say something specific about; put rules for every platform in the
+      top-level keys instead),
+  "key_names": true if captions must include the name of the guest / person / show in the video,
+  "watermark_text": "text that must be overlaid on the video as a watermark (exactly as written, without
+                     an @ unless the rules ask for one)" or "",
+  "watermark_opacity": the watermark opacity from 0.1 to 1 if the rules say (e.g. 35% -> 0.35), else 0.35,
+  "watermark_position": "top" if the watermark must be at the top, else "bottom"
 }}
-Use null or [] when the rules say nothing. Do not invent rules.
+Text that must appear in every caption on every platform (a show name, a brand) goes in
+"required_mentions". Use null or [] when the rules say nothing. Do not invent rules.
 
 CAMPAIGN RULES:
 """
@@ -134,9 +166,54 @@ def normalize_rules(d: dict | None) -> dict:
     out["style"] = clean_style(d.get("style") if isinstance(d.get("style"), dict) else {})
     from .engine import clean_layout
     out["layout"] = clean_layout(d.get("layout"), per_clip=False)
-    xs = str(d.get("x_style") or "headline").lower()
-    out["x_style"] = xs if xs in X_STYLES else "headline"
+    xs = str(d.get("x_style") or "vertical").lower()
+    out["x_style"] = xs if xs in X_STYLES else "vertical"
+    named = {_platform(x) for x in _as_list(d.get("platforms"))}
+    out["platforms"] = [p for p in PLATFORMS if p in named]
+    out["platform_rules"] = clean_platform_rules(d.get("platform_rules"))
+    out["key_names"] = bool(_as_bool(d.get("key_names")))
+    out["watermark_text"] = str(d.get("watermark_text") or "").strip()[:80]
+    out["watermark_opacity"] = _as_float(d.get("watermark_opacity"), 0.35, 0.1, 1.0)
+    out["watermark_size"] = _as_float(d.get("watermark_size"), 0.022, 0.01, 0.08)
+    wp = str(d.get("watermark_position") or "bottom").lower()
+    out["watermark_position"] = wp if wp in WATERMARK_POSITIONS else "bottom"
     return out
+
+
+def _as_float(v, default: float, lo: float, hi: float) -> float:
+    try:
+        x = float(default if v is None or v == "" else v)
+    except (TypeError, ValueError):
+        x = default
+    if x > 1.5 and hi <= 1.0:  # "35" meaning 35 %
+        x /= 100
+    return max(lo, min(hi, x))
+
+
+ALIASES = {"twitter": "x", "twitter/x": "x", "x/twitter": "x", "ig": "instagram", "instagram reels": "instagram",
+           "reels": "instagram", "yt": "youtube", "youtube shorts": "youtube", "shorts": "youtube", "tik tok": "tiktok"}
+
+
+def _platform(name) -> str:
+    n = str(name).strip().lower()
+    return ALIASES.get(n, n)
+
+
+def clean_platform_rules(d) -> dict:
+    """{platform: {mentions, hashtags, banned, notes, strictness}} for every platform."""
+    d = {_platform(k): v for k, v in d.items()} if isinstance(d, dict) else {}
+    out = {}
+    for p in PLATFORMS:
+        r = d.get(p) if isinstance(d.get(p), dict) else {}
+        st = str(r.get("strictness") or "normal").lower()
+        out[p] = {**{k: _as_list(r.get(k)) for k in PLATFORM_RULE_KEYS},
+                  "strictness": st if st in STRICTNESS else "normal"}
+    return out
+
+
+def targets(rules: dict) -> list[str]:
+    """The platforms a campaign's clips go to (all of them when the campaign doesn't say)."""
+    return list(normalize_rules(rules)["platforms"] or PLATFORMS)
 
 
 def parse_rules_answer(raw: str) -> dict:
@@ -168,6 +245,13 @@ def guidance_for_prompt(rules: dict) -> str:
         lines.append("- Prefer moments that mention: " + "; ".join(rules["required_mentions"]))
     for r in rules.get("other_rules") or []:
         lines.append(f"- {r}")
+    pr = clean_platform_rules(rules.get("platform_rules"))
+    plats = rules.get("platforms") or list(PLATFORMS)
+    strict = [p for p in plats if pr[p]["strictness"] == "strict"]
+    if strict:
+        loose = [p for p in plats if p not in strict]
+        lines.append(f"- Clips for {', '.join(strict)} must be safe for work"
+                     + (f"; edgier moments are fine for {', '.join(loose)} only, so mix both kinds" if loose else ""))
     if not lines:
         return ""
     return "\nCAMPAIGN RULES (follow strictly, they decide whether my clips get paid):\n" + "\n".join(lines) + "\n"
@@ -199,6 +283,9 @@ def apply_campaign(opts: dict, render: dict, campaign: dict | None,
         for k in ("bg", "bg_color", "seam", "split"):
             if k in lay:
                 render[k] = lay[k]
+    if rules["watermark_text"]:
+        render.update(watermark=rules["watermark_text"], watermark_opacity=rules["watermark_opacity"],
+                      watermark_size=rules["watermark_size"], watermark_pos=rules["watermark_position"])
     logo = campaign.get("logo_path")
     if logo and Path(logo).exists():
         render.update(logo=str(logo), logo_pos=rules["logo_position"], logo_scale=rules["logo_scale"],
