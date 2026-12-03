@@ -24,8 +24,8 @@ export function DeleteCampaignDialog({ api, campaign, projects, onClose, onDelet
   }
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => !busy && onClose()}>
-      <div className="w-full max-w-md rounded-xl border border-line bg-panel p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onClick={() => !busy && onClose()}>
+      <div className="w-full max-w-md rounded-3xl border border-line bg-panel p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-3 flex items-center gap-2 font-semibold"><AlertTriangle size={18} className="text-bad" /> Delete “{campaign.name}”?</div>
         <p className="mb-4 text-sm text-muted">
           The campaign, its rules and its logo are removed from this computer. This can't be undone.

@@ -247,7 +247,7 @@ export function PlatformsPanel({ api, clip, job, tick }: { api: Api; clip: Clip;
 }
 
 /** "Export approved clips" for a campaign (campaignId, null = No campaign) or one project (jobId). */
-export function ExportButton({ api, campaignId, jobId, size = 'sm' }: { api: Api; campaignId?: number | null; jobId?: number; size?: 'sm' | 'md' }) {
+export function ExportButton({ api, campaignId, jobId, size = 'sm', primary }: { api: Api; campaignId?: number | null; jobId?: number; size?: 'sm' | 'md'; primary?: boolean }) {
   const [busy, setBusy] = useState(false)
   async function go() {
     setBusy(true)
@@ -262,7 +262,7 @@ export function ExportButton({ api, campaignId, jobId, size = 'sm' }: { api: Api
     }
   }
   return (
-    <Button size={size} disabled={busy} onClick={go} title="Copy approved clips and their post texts into the export folder (edited clips are built first)">
+    <Button size={size} variant={primary ? 'primary' : 'secondary'} disabled={busy} onClick={go} title="Copy approved clips and their post texts into the export folder (edited clips are built first)">
       {busy ? <Loader2 size={14} className="animate-spin" /> : <PackageCheck size={14} />} {busy ? 'Exporting…' : 'Export approved'}
     </Button>
   )

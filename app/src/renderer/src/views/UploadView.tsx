@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  ChevronDown, ChevronRight, Film, FolderOpen, Link2, ListPlus, Loader2, Plus, RotateCcw, SlidersHorizontal, Square, Trash2, UploadCloud
+  ChevronDown, ChevronRight, Film, FolderOpen, Link2, ListPlus, Loader2, Plus, RotateCcw, SlidersHorizontal, Square, Trash2
 } from 'lucide-react'
 import { ACTIVE, Api, byScore, Campaign, Clip, Job, JobStatus } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
@@ -8,7 +8,7 @@ import { toast } from '@/lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input, Label, Select, Textarea } from '@/components/ui/field'
+import { Input, Label, Select } from '@/components/ui/field'
 import { Progress } from '@/components/ui/progress'
 
 const STATUS: Record<JobStatus, { label: string; tone: 'neutral' | 'accent' | 'good' | 'warn' | 'bad' }> = {
@@ -67,7 +67,7 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
       if (picks !== '') opts.num_picks = picks
       if (language) opts.language = language
       await api.addJobs(sources, opts, cid)
-      toast(`${sources.length} video${sources.length === 1 ? '' : 's'} added. Clips appear in Media when ready.`)
+      toast(`${sources.length} video${sources.length === 1 ? '' : 's'} added. Clips appear in Campaigns when ready.`)
       setText('')
       setPicks('')
     } catch (e) {
@@ -94,60 +94,40 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
     else addPaths(paths)
   }
 
-  const chip = (active: boolean) => cn('flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs cursor-pointer transition-colors',
-    active ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')
+  const chip = (active: boolean) => cn('flex h-9 items-center gap-1.5 rounded-full px-4 text-[13px] cursor-pointer transition-colors',
+    active ? 'bg-ink font-semibold text-bg' : 'border border-line text-muted hover:border-ink/25 hover:text-ink')
 
   return (
-    <div className="space-y-3">
-      {/* campaign */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-xs text-muted">Campaign</span>
-        <button className={chip(campaignId === '')} onClick={() => setCampaignId('')}>No campaign</button>
-        {campaigns.map((c) => (
-          <button key={c.id} className={chip(campaignId === String(c.id))} onClick={() => setCampaignId(String(c.id))}>
-            {c.logo_path && <img src={api.logoUrl(c.id, c.updated_at)} className="h-4 w-4 rounded object-contain" alt="" />}
-            {c.name}
-          </button>
-        ))}
-        <button className={chip(campaignId === NEW_CAMPAIGN)} onClick={() => setCampaignId(NEW_CAMPAIGN)}><Plus size={12} /> New</button>
-        {campaignId === NEW_CAMPAIGN && (
-          <Input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New campaign name" className="h-8 w-56 text-xs" />
-        )}
-      </div>
-      {campaign && (
-        <p className="-mt-1 text-[11px] text-muted">{campaign.rules.summary || 'Rules not read yet: open the campaign in Media to add them.'}</p>
-      )}
+    <section className="flex flex-col items-center pb-4 pt-12">
+      <h1 className="text-center text-5xl font-bold leading-none tracking-[-0.035em]">Drop a video. Get the moments.</h1>
+      <p className="mt-4 text-center text-base text-muted">YouTube, Twitch, Kick, TikTok, X, any link, or video files from your computer.</p>
 
-      {/* drop zone */}
-      <div className={cn('rounded-2xl border-2 border-dashed bg-panel p-5 transition-colors',
-        drag ? 'border-accent bg-accent/10' : 'border-line hover:border-ink/25')}
+      {/* the box: paste links, drop files, go */}
+      <div className={cn('mt-9 w-full max-w-3xl rounded-[32px] border bg-panel p-2.5 transition-colors',
+        drag ? 'border-accent bg-accent/[0.06]' : 'border-line focus-within:border-ink/25')}
         onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false) }}
         onDrop={onDrop}>
-        {!text && (
-          <div className="mb-3 flex flex-col items-center gap-2 pt-2 text-center">
-            <span className="grid h-12 w-12 place-items-center rounded-full bg-accent/15"><UploadCloud size={22} className="text-accent" /></span>
-            <div className="text-base font-semibold">{drag ? 'Drop to add' : 'Drop videos or paste links'}</div>
-            <div className="text-xs text-muted">YouTube, Kick, Twitch, TikTok, Instagram, X… or video files from your PC</div>
-          </div>
-        )}
-        <Textarea rows={text ? 4 : 2} value={text} onChange={(e) => setText(e.target.value)}
-          className="border-line/60 bg-bg/50"
-          placeholder="Paste links here, one per line"
-          onKeyDown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && sources.length && submit()} />
-        <div className="mt-3 flex items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={addFiles}><FolderOpen size={14} /> Browse files</Button>
-          <Button size="sm" variant="ghost" onClick={() => setOptions(!options)}>
-            <SlidersHorizontal size={14} /> Options {options ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </Button>
-          <span className="text-[11px] text-muted">{options ? '' : `${modeLabel(mode)} · ${picks || picksDefault} clips per video`}</span>
-          <Button variant="primary" className="ml-auto" disabled={!sources.length || busy} onClick={submit}>
-            {busy ? <Loader2 size={16} className="animate-spin" /> : <ListPlus size={16} />}
-            Make clips{sources.length > 1 ? ` from ${sources.length} videos` : ''}
+        <div className="flex items-start gap-2">
+          <textarea rows={text ? Math.min(6, sources.length + 1) : 1} value={text} onChange={(e) => setText(e.target.value)}
+            aria-label="Video links"
+            className="min-h-14 flex-1 resize-none bg-transparent px-5 py-4 text-[17px] leading-6 text-ink outline-none placeholder:text-dim"
+            placeholder={drag ? 'Drop to add' : 'Paste a link, or drop videos here'}
+            onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && sources.length && (e.preventDefault(), submit())} />
+          <Button variant="primary" size="lg" className="h-14 px-7" disabled={!sources.length || busy} onClick={submit}>
+            {busy ? <Loader2 size={17} className="animate-spin" /> : <ListPlus size={17} />}
+            Make clips{sources.length > 1 ? ` (${sources.length})` : ''}
           </Button>
         </div>
+        <div className="flex items-center gap-1 px-2 pb-0.5 pt-1">
+          <Button size="sm" variant="ghost" onClick={addFiles}><FolderOpen size={14} /> Browse files</Button>
+          <Button size="sm" variant="ghost" onClick={() => setOptions(!options)} aria-expanded={options}>
+            <SlidersHorizontal size={14} /> {modeLabel(mode)} · {picks || picksDefault} clips {options ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </Button>
+          {sources.length > 1 && <span className="ml-auto pr-3 text-[11px] text-dim">One per line · Shift+Enter for a new line</span>}
+        </div>
         {options && (
-          <div className="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4">
+          <div className="cs-in mx-2 mb-2 mt-1 grid grid-cols-3 gap-3 rounded-3xl bg-bg/50 p-4">
             <div>
               <Label>Crop</Label>
               <Select value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -179,7 +159,26 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
           </div>
         )}
       </div>
-    </div>
+
+      {/* campaign */}
+      <div className="mt-5 flex max-w-4xl flex-wrap items-center justify-center gap-2">
+        <span className="mr-1 text-[13px] text-dim">For</span>
+        {campaigns.map((c) => (
+          <button key={c.id} className={chip(campaignId === String(c.id))} onClick={() => setCampaignId(String(c.id))}>
+            {c.logo_path && <img src={api.logoUrl(c.id, c.updated_at)} className="h-4 w-4 rounded object-contain" alt="" />}
+            {c.name}
+          </button>
+        ))}
+        <button className={chip(campaignId === '')} onClick={() => setCampaignId('')}>No campaign</button>
+        <button className={chip(campaignId === NEW_CAMPAIGN)} onClick={() => setCampaignId(NEW_CAMPAIGN)}><Plus size={13} /> New campaign</button>
+        {campaignId === NEW_CAMPAIGN && (
+          <Input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New campaign name" className="h-9 w-56 rounded-full text-[13px]" />
+        )}
+      </div>
+      {campaign && (
+        <p className="mt-3 max-w-2xl text-center text-xs text-dim">{campaign.rules.summary || 'Rules not read yet: open the campaign in Campaigns to add them.'}</p>
+      )}
+    </section>
   )
 }
 
@@ -211,8 +210,8 @@ function ClipList({ api, job, tick }: { api: Api; job: Job; tick: number }) {
   return (
     <div className="px-5 pb-4 grid gap-1.5">
       {clips.map((c) => (
-        <div key={c.id} className="flex items-center gap-3 rounded-lg bg-panel-2 px-3 py-2 text-sm">
-          <span className="w-8 text-xs tabular-nums text-muted" title="AI score">{c.score ?? '–'}</span>
+        <div key={c.id} className="flex items-center gap-3 rounded-2xl bg-panel-2 px-4 py-2.5 text-sm">
+          <span className="w-8 font-display text-sm font-bold tabular-nums text-accent" title="AI score">{c.score ?? '–'}</span>
           <span className="flex-1 truncate">{c.title || 'Untitled clip'}</span>
           <span className="text-xs text-muted tabular-nums">
             {fmtTime(c.start)} – {fmtTime(c.end)} · {Math.round(c.end - c.start)}s
@@ -223,7 +222,7 @@ function ClipList({ api, job, tick }: { api: Api; job: Job; tick: number }) {
           {c.status === 'failed' && <Badge tone="bad" className="normal-case" >{c.error?.slice(0, 40) ?? 'failed'}</Badge>}
         </div>
       ))}
-      <p className="text-[11px] text-muted pt-1">Review and edit these clips in Media.</p>
+      <p className="text-[11px] text-muted pt-1">Review and edit these clips in Campaigns.</p>
     </div>
   )
 }
@@ -236,19 +235,19 @@ function JobRow({ api, job, tick, campaign }: { api: Api; job: Job; tick: number
   const counts = job.clip_counts
 
   return (
-    <Card className={cn(active && 'border-accent/40')}>
+    <Card className={cn('cs-in', active && 'border-accent/30')}>
       <div className="flex items-center gap-4 px-5 py-4">
         <button onClick={() => setOpen(!open)} className="text-muted hover:text-ink cursor-pointer">
           {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
         </button>
-        <div className="h-16 w-9 shrink-0 overflow-hidden rounded-md bg-panel-2">
+        <div className="h-[72px] w-[41px] shrink-0 overflow-hidden rounded-lg bg-panel-2">
           {job.best_clip_id
             ? <img src={api.thumbUrl(job.best_clip_id)} className="h-full w-full object-cover" alt="" loading="lazy" />
             : <div className="grid h-full place-items-center">{active ? <Loader2 size={13} className="animate-spin text-accent" /> : <Film size={13} className="text-muted" />}</div>}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate font-medium" title={job.source}>{niceName(job)}</span>
+            <span className="truncate text-[15px] font-semibold" title={job.source}>{niceName(job)}</span>
             <Badge tone={st.tone}>{st.label}</Badge>
             {campaign && <Badge tone="accent" className="normal-case">{campaign.name}</Badge>}
           </div>
@@ -262,7 +261,7 @@ function JobRow({ api, job, tick, campaign }: { api: Api; job: Job; tick: number
             <div className="mt-3">
               <div className="mb-1.5 flex gap-1">
                 {STEPS.map((s, i) => (
-                  <div key={s} className={cn('h-1 flex-1 rounded-full', i < stepIdx ? 'bg-accent' : i === stepIdx ? 'bg-accent/50' : 'bg-panel-2')} />
+                  <div key={s} className={cn('h-1 flex-1 rounded-full', i < stepIdx ? 'bg-accent' : i === stepIdx ? 'bg-accent/50' : 'bg-line')} />
                 ))}
               </div>
               <Progress value={job.progress} indeterminate={job.status === 'picking'} />
@@ -270,7 +269,7 @@ function JobRow({ api, job, tick, campaign }: { api: Api; job: Job; tick: number
             </div>
           )}
           {job.status === 'failed' && job.error && (
-            <p className="mt-2 rounded-md bg-bad/10 px-3 py-2 text-xs text-bad whitespace-pre-wrap">{job.error}</p>
+            <p className="mt-2 line-clamp-3 rounded-xl bg-bad/10 px-3 py-2 text-xs text-bad whitespace-pre-wrap" title={job.error}>{job.error}</p>
           )}
           {job.status === 'done' && <div className="mt-1 text-xs text-good">{job.message}</div>}
         </div>
@@ -308,12 +307,12 @@ export function UploadView({ api, jobs, campaigns, tick, defaults }: {
   return (
     <div className="space-y-5">
       <AddVideos api={api} campaigns={campaigns} defaults={defaults} />
-      <div className="flex items-center justify-between pt-3">
-        <h2 className="text-sm font-semibold">Queue</h2>
-        <span className="text-xs text-muted">{running} running · {queued} waiting · {jobs.length} total</span>
+      <div className="flex items-baseline gap-3 pt-6">
+        <h2 className="text-2xl font-bold">Queue</h2>
+        <span className="text-[13px] text-dim">{running} running · {queued} waiting · {jobs.length} total</span>
       </div>
       {jobs.length === 0 ? (
-        <div className="rounded-xl border border-line py-10 text-center text-sm text-muted">Nothing in the queue. Add videos above, then walk away: progress shows here and finished clips land in Media.</div>
+        <div className="rounded-3xl border border-dashed border-line py-12 text-center text-sm text-muted">Nothing in the queue. Add videos above, then walk away: progress shows here and finished clips land in Campaigns.</div>
       ) : (
         <div className="space-y-3">{jobs.map((j) => <JobRow key={j.id} api={api} job={j} tick={tick} campaign={campaigns.find((c) => c.id === j.campaign_id)} />)}</div>
       )}

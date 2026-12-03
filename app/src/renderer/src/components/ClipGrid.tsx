@@ -3,7 +3,7 @@ import { AlertTriangle, Check, CheckSquare, Loader2, PackageCheck, RotateCcw, Se
 import { ACTIVE, Api, byScore, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
-import { Button } from '@/components/ui/button'
+import { Button, Pills } from '@/components/ui/button'
 import { PostDialog } from '@/components/Posting'
 
 export type GridTab = 'review' | 'approved' | 'rejected' | 'all'
@@ -23,7 +23,7 @@ const STATUS: Record<Clip['status'], string> = {
 }
 
 function scoreTone(s: number) {
-  return s >= 80 ? 'bg-good text-black' : s >= 60 ? 'bg-accent text-accent-ink' : 'bg-black/70 text-white'
+  return s >= 80 ? 'text-accent' : s >= 60 ? 'text-white' : 'text-white/70'
 }
 
 /** One 9:16 card: thumbnail, plays muted on hover, score, duration, hook title, status. */
@@ -39,8 +39,8 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
       onMouseEnter={() => { timer.current = setTimeout(() => setHover(true), 250) }}
       onMouseLeave={() => { clearTimeout(timer.current); setHover(false) }}>
       <button onClick={picking ? onPick : onOpen} disabled={!ready && clip.status !== 'failed'}
-        className={cn('block w-full overflow-hidden rounded-xl border bg-black text-left transition-all cursor-pointer disabled:cursor-default',
-          picked ? 'border-accent ring-2 ring-accent' : 'border-line group-hover:border-ink/40')}>
+        className={cn('block w-full overflow-hidden rounded-2xl bg-black text-left ring-1 transition-all duration-200 cursor-pointer disabled:cursor-default group-hover:-translate-y-0.5',
+          picked ? 'ring-2 ring-accent' : 'ring-transparent group-hover:ring-ink/30')}>
         <div className="relative aspect-[9/16]">
           {ready && hover ? (
             <video src={api.clipUrl(clip.id, clip.updated_at)} autoPlay muted loop playsInline className="h-full w-full object-cover" />
@@ -55,35 +55,37 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
                 : <span className="flex items-center gap-1.5"><Loader2 size={14} className="animate-spin" /> {STATUS[clip.status]}</span>}
             </div>
           )}
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/55 to-transparent" />
           {clip.score != null && (
-            <span className={cn('absolute left-2 top-2 rounded-md px-1.5 py-0.5 text-xs font-bold tabular-nums shadow', scoreTone(clip.score))}>
+            <span className={cn('absolute left-3 top-2 font-display text-[28px] font-bold leading-none tracking-[-0.04em] tabular-nums [text-shadow:0_1px_8px_rgba(0,0,0,0.5)]', scoreTone(clip.score))}
+              title="AI score">
               {clip.score}
             </span>
           )}
-          <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] tabular-nums text-white">
+          <span className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 px-2 py-0.5 text-[11px] tabular-nums text-white">
             {fmtTime(clip.end - clip.start)}
           </span>
           {!!clip.needs_render && (
-            <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white"
+            <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-2 py-0.5 text-[10px] text-white"
               title="You edited this clip. The preview here shows the old version; the export uses your edits.">edited</span>
           )}
           {clip.checks?.some((k) => !k.ok) && (
-            <span className="absolute bottom-2 left-2 rounded bg-black/70 p-1 text-warn" title="Breaks a campaign rule"><AlertTriangle size={12} /></span>
+            <span className="absolute bottom-2.5 left-2.5 rounded-full bg-black/70 p-1 text-warn" title="Breaks a campaign rule"><AlertTriangle size={12} /></span>
           )}
         </div>
       </button>
       {ready && (
         <button onClick={onPick} title="Select"
-          className={cn('absolute right-2 top-2 rounded-md bg-black/60 p-1 text-white transition-opacity cursor-pointer',
+          className={cn('absolute right-2.5 top-2.5 rounded-lg bg-black/60 p-1 text-white transition-opacity cursor-pointer',
             picked || picking ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}>
           {picked ? <CheckSquare size={16} className="text-accent" /> : <Square size={16} />}
         </button>
       )}
-      <div className="mt-2 flex items-start gap-2 px-0.5">
+      <div className="mt-2.5 flex items-start gap-2 px-0.5">
         <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', DOT[clip.status])} title={STATUS[clip.status]} />
         <div className="min-w-0">
-          <div className="line-clamp-2 text-sm leading-snug">{clip.title || 'Untitled'}</div>
-          <div className="truncate text-[11px] text-muted">{clip.job_title || clip.job_source}</div>
+          <div className="line-clamp-2 text-[14px] font-semibold leading-snug">{clip.title || 'Untitled'}</div>
+          <div className="truncate text-[11px] text-dim">{clip.job_title || clip.job_source}</div>
         </div>
       </div>
     </div>
@@ -94,7 +96,7 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
 function ProcessingCard({ job }: { job: Job }) {
   return (
     <div>
-      <div className="grid aspect-[9/16] place-items-center rounded-xl border border-dashed border-line bg-panel-2/50 p-3 text-center text-xs text-muted">
+      <div className="grid aspect-[9/16] place-items-center rounded-2xl border border-dashed border-line bg-panel/60 p-3 text-center text-xs text-muted">
         <div className="space-y-2">
           <Loader2 size={18} className="mx-auto animate-spin text-accent" />
           <div>{job.message || job.status}</div>
@@ -149,22 +151,16 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex rounded-lg border border-line p-0.5 text-sm">
-          {TABS.map((t) => (
-            <button key={t.id} onClick={() => { onTab(t.id); setPicked(new Set()) }}
-              className={cn('rounded-md px-3 py-1 cursor-pointer', tab === t.id ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
-              {t.label} <span className="ml-0.5 text-xs text-muted tabular-nums">{counts[t.id]}</span>
-            </button>
-          ))}
-        </div>
+        <Pills value={tab} onChange={(id) => { onTab(id); setPicked(new Set()) }}
+          items={TABS.map((t) => ({ id: t.id, label: <>{t.label} <span className="tabular-nums opacity-60">{counts[t.id]}</span></> }))} />
         {videos.length > 1 && (
           <div className="flex flex-wrap gap-1.5">
             {[null, ...videos.map((j) => j.id)].map((id) => {
               const j = videos.find((x) => x.id === id)
               return (
                 <button key={id ?? 'all'} onClick={() => onVideo(id)}
-                  className={cn('max-w-[220px] truncate rounded-full border px-3 py-1 text-xs cursor-pointer',
-                    video === id ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')}>
+                  className={cn('h-8 max-w-[240px] truncate rounded-full px-3.5 text-xs cursor-pointer transition-colors',
+                    video === id ? 'bg-panel-2 font-medium text-ink ring-1 ring-ink/25' : 'border border-line text-muted hover:text-ink')}>
                   {j ? j.title || j.source : 'All videos'}
                 </button>
               )
@@ -180,7 +176,7 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
       </div>
 
       {shown.length || processing.length ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-4 gap-y-6">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-5 gap-y-7">
           {processing.map((j) => <ProcessingCard key={`job-${j.id}`} job={j} />)}
           {shown.map((c) => (
             <ClipCard key={c.id} api={api} clip={c} picked={picked.has(c.id)} picking={pickedIds.length > 0}
@@ -188,8 +184,8 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
           ))}
         </div>
       ) : (
-        <div className="rounded-xl border border-line py-16 text-center text-sm text-muted">
-          {clips.length ? `No clips in "${TABS.find((t) => t.id === tab)!.label}".` : 'No clips yet. Pick this campaign on the Upload screen and add videos.'}
+        <div className="rounded-3xl border border-dashed border-line py-20 text-center text-sm text-muted">
+          {clips.length ? `No clips in "${TABS.find((t) => t.id === tab)!.label}".` : 'No clips yet. Pick this campaign on the Create screen and add videos.'}
         </div>
       )}
 
@@ -197,7 +193,7 @@ export function ClipGrid({ api, clips, jobs, campaignId, tab, onTab, video, onVi
         <PostDialog api={api} clipIds={posting} campaignId={campaignId} onClose={() => { setPosting(null); setPicked(new Set()) }} />
       )}
       {pickedIds.length > 0 && (
-        <div className="sticky bottom-4 z-20 mx-auto flex w-fit items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 shadow-2xl">
+        <div className="sticky bottom-4 z-20 mx-auto flex w-fit items-center gap-2 cs-in rounded-full border border-line bg-panel-2 py-2 pl-5 pr-2 shadow-[0_20px_60px_rgba(0,0,0,0.6)]">
           <span className="px-1 text-sm">{pickedIds.length} selected</span>
           <Button size="sm" className="bg-good/20 text-good hover:bg-good/30" disabled={!!busy} onClick={() => bulk('approve')}>
             {busy === 'approve' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Approve
