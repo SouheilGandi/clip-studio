@@ -34,8 +34,14 @@ class FakeNet:
             if len(self.uploaded) < total:
                 return 308, {"range": f"bytes=0-{len(self.uploaded) - 1}"}, b""
             return ok({"id": "vid123"})
+        if url.endswith("/me/accounts"):
+            assert url.startswith(social.FB_GRAPH)
+            return ok({"data": [{"id": "page1"}]})  # a Page without Instagram
+        if url.endswith("/me/businesses"):
+            return ok({"data": [{"id": "biz", "instagram_business_accounts": {"data": [
+                {"id": "1789", "username": "clipcircuittv"}, {"id": "2000", "username": "clutchmoments2026"}]}}]})
         if url.endswith("/me"):
-            if params["access_token"] == "bad-token-xxxxxxxxxxxxxxxx":
+            if params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
                 return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
             return ok({"user_id": "1789", "username": "clipcircuittv", "account_type": "BUSINESS"})
         if url.endswith("/1789/media"):
@@ -113,9 +119,9 @@ def test_connect_accounts_and_post_by_api(tmp_path, monkeypatch):
 
         # Instagram: paste the token from Meta's dashboard
         ig = client.post("/accounts", json={"platform": "instagram", "name": "ig"}).json()
-        bad = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "bad-token-xxxxxxxxxxxxxxxx"})
+        bad = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "IGbad-tokenxxxxxxxxxxxxxx"})
         assert bad.status_code == 400 and "Invalid OAuth" in bad.json()["detail"]
-        ig = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "good-token-xxxxxxxxxxxxxxx"}).json()
+        ig = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "IGgood-tokenxxxxxxxxxxxxx"}).json()
         assert ig["connected"] and ig["name"] == "@clipcircuittv"
         tt = client.post("/accounts", json={"platform": "tiktok", "name": "@tt"}).json()
         assert tt["connected"] is False and not tt["api_available"]
@@ -146,7 +152,7 @@ def test_failed_post_shows_error_and_retries(tmp_path, monkeypatch):
         cid = db.replace_clips(jid, [{"start": 0, "end": 5, "title": "Hook"}])[0]
         db.update_clip(cid, path=str(tmp_path / "missing.mp4"), status="approved")
         ig = client.post("/accounts", json={"platform": "instagram", "name": "ig"}).json()
-        client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "good-token-xxxxxxxxxxxxxxx"})
+        client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "IGgood-tokenxxxxxxxxxxxxx"})
         (tmp_path / "missing.mp4").write_bytes(b"v")
         made = client.post("/posts", json={"clip_ids": [cid], "account_ids": [ig["id"]]}).json()[0]
         (tmp_path / "missing.mp4").unlink()
@@ -158,3 +164,28 @@ def test_failed_post_shows_error_and_retries(tmp_path, monkeypatch):
         monkeypatch.setattr(social, "_sleep", lambda s: None)
         client.post(f"/posts/{made['id']}/publish")
         assert _wait_post(client, made["id"])["status"] == "posted"
+
+
+def test_system_user_token_connects_every_account(tmp_path, monkeypatch):
+    """Unified login (system user token, never expires) covers several accounts and posts via graph.facebook.com."""
+    net = FakeNet()
+    monkeypatch.setattr(social, "http", net)
+    monkeypatch.setattr(social, "_sleep", lambda s: None)
+    assert social.graph_for("IGAAxyz") == social.IG_GRAPH and social.graph_for("EAAxyz") == social.FB_GRAPH
+    app = api.create_app(home=tmp_path / "home", start_queue=False)
+    db = app.state.db
+    with TestClient(app) as client:
+        ig = client.post("/accounts", json={"platform": "instagram", "name": "@clutchmoments2026"}).json()
+        r = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "EAAsystemusertoken123456"}).json()
+        assert r["connected"] and r["name"] == "@clutchmoments2026" and r["connected_count"] == 2
+        accs = {a["name"]: a for a in client.get("/accounts").json()}
+        assert set(accs) == {"@clutchmoments2026", "@clipcircuittv"} and all(a["connected"] for a in accs.values())
+        # never refreshed (system user tokens don't expire)
+        assert social.instagram_refresh({"access_token": "EAAx", "refreshed_at": 0}, lambda a: 1 / 0) == "EAAx"
+        jid = db.add_job("x.mp4", {})
+        cid = db.replace_clips(jid, [{"start": 0, "end": 5, "title": "Hook"}])[0]
+        (tmp_path / "c.mp4").write_bytes(b"v")
+        db.update_clip(cid, path=str(tmp_path / "c.mp4"), status="approved", post={"instagram": "cap"})
+        p = client.post("/posts", json={"clip_ids": [cid], "account_ids": [accs["@clipcircuittv"]["id"]], "now": True}).json()[0]
+        assert _wait_post(client, p["id"])["status"] == "posted"
+        assert any(c[1] == f"{social.FB_GRAPH}/1789/media" for c in net.calls)
