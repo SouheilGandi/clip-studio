@@ -45,6 +45,9 @@ DEFAULT_RULES: dict = {
     "watermark_opacity": 0.35,
     "watermark_size": 0.022,  # text height as a fraction of the frame height
     "watermark_position": "bottom",
+    "hook_emoji": None,       # True: hook titles start with 1-2 emojis + a short topic ("🦐⭐ Fitness")
+    "music_volume": None,     # 0-100: background music level the rules ask for (None = app style)
+    "dynamic": None,          # True: rules ask for dynamic / creative editing (zoom punches + sound effects)
 }
 X_STYLES = ("headline", "vertical")
 
@@ -87,7 +90,12 @@ Reply with ONLY one JSON object, no text around it, with exactly these keys:
   "watermark_text": "text that must be overlaid on the video as a watermark (exactly as written, without
                      an @ unless the rules ask for one)" or "",
   "watermark_opacity": the watermark opacity from 0.1 to 1 if the rules say (e.g. 35% -> 0.35), else 0.35,
-  "watermark_position": "top" if the watermark must be at the top, else "bottom"
+  "watermark_position": "top" if the watermark must be at the top, else "bottom",
+  "hook_emoji": true if the rules suggest an on-screen text hook with emojis in the first seconds, else null,
+  "music_volume": the background music / trending audio volume as 0-100 if the rules give one
+                  (a level out of 10 x 10, e.g. "level 2-5, usually 2" -> 20), 20 if they ask for
+                  music without a level, else null,
+  "dynamic": true if the rules ask for dynamic cuts, creative editing, sound effects or zooms, else null
 }}
 Text that must appear in every caption on every platform (a show name, a brand) goes in
 "required_mentions". Use null or [] when the rules say nothing. Do not invent rules.
@@ -175,6 +183,9 @@ def normalize_rules(d: dict | None) -> dict:
     out["watermark_text"] = str(d.get("watermark_text") or "").strip()[:80]
     out["watermark_opacity"] = _as_float(d.get("watermark_opacity"), 0.35, 0.1, 1.0)
     out["watermark_size"] = _as_float(d.get("watermark_size"), 0.022, 0.01, 0.08)
+    out["hook_emoji"] = _as_bool(d.get("hook_emoji"))
+    out["music_volume"] = _as_int(d.get("music_volume"), 0, 100)
+    out["dynamic"] = _as_bool(d.get("dynamic"))
     wp = str(d.get("watermark_position") or "bottom").lower()
     out["watermark_position"] = wp if wp in WATERMARK_POSITIONS else "bottom"
     return out
@@ -208,6 +219,17 @@ def clean_platform_rules(d) -> dict:
         st = str(r.get("strictness") or "normal").lower()
         out[p] = {**{k: _as_list(r.get(k)) for k in PLATFORM_RULE_KEYS},
                   "strictness": st if st in STRICTNESS else "normal"}
+    return out
+
+
+def style_defaults(rules: dict) -> dict:
+    """Caption-style keys the rules imply (motion & sound), under the campaign's own style."""
+    r = normalize_rules(rules)
+    out: dict = {}
+    if r["dynamic"]:
+        out.update(motion="subtle", sfx="whoosh")
+    if r["music_volume"] is not None:
+        out.update(music="random", music_volume=r["music_volume"], music_duck=True)
     return out
 
 
@@ -245,6 +267,9 @@ def guidance_for_prompt(rules: dict) -> str:
         lines.append("- Prefer moments that mention: " + "; ".join(rules["required_mentions"]))
     for r in rules.get("other_rules") or []:
         lines.append(f"- {r}")
+    if rules.get("hook_emoji"):
+        lines.append("- Hook titles: start with 1-2 emojis that match the topic, then a short punchy topic "
+                     "of 1-5 words (e.g. \"🦐⭐ Fitness routine\")")
     pr = clean_platform_rules(rules.get("platform_rules"))
     plats = rules.get("platforms") or list(PLATFORMS)
     strict = [p for p in plats if pr[p]["strictness"] == "strict"]
@@ -277,6 +302,8 @@ def apply_campaign(opts: dict, render: dict, campaign: dict | None,
         render["captions"] = rules["captions"]
     if rules.get("hook_title") is not None:
         render["title"] = rules["hook_title"]
+    if rules.get("hook_emoji"):
+        render["title"] = True
     if rules.get("layout"):
         lay = rules["layout"]
         render["mode"] = lay["mode"]

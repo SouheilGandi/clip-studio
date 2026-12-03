@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import engine, motion, reframe
 from . import publish, styles
-from .campaigns import apply_campaign, normalize_rules
+from .campaigns import apply_campaign, normalize_rules, style_defaults
 from .ai import ask, build_prompt, pick_clips
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
@@ -625,7 +625,8 @@ class JobQueue:
                      **({"highlight_mode": "none"} if r.get("highlight") is False else {})}
         camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
         camp_layer = normalize_rules(camp["rules"]).get("style") if camp else None
-        return styles.resolve_style(app_layer, camp_layer, clip.get("style"))
+        implied = style_defaults(camp["rules"]) if camp else None
+        return styles.resolve_style(app_layer, implied, camp_layer, clip.get("style"))
 
     EDIT_KEYS = ("start", "end", "title", "style", "captions", "layout", "overlays")
 
