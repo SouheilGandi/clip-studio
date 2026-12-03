@@ -315,6 +315,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     return () => { stale = true; clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipId, subjectKey, range, !!look])
+  // the webcam box found by the analysis counts until one is set by hand (the export uses it too)
+  const viewLayout = doc ? (doc.layout.cam || !framing?.cam ? doc.layout : { ...doc.layout, cam: framing.cam }) : null
   const applyLayout = () => act('apply-layout', async () => {
     await save()
     const r = await api.applyLayout(clipId)
@@ -462,7 +464,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     onReset={() => act('reset-captions', async () => { await save(); await api.editClip(clipId, { reset_captions: true }); await reloadLook() })} />
                 </>}
                 {tab === 'layout' && job && (
-                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={previewTime || doc.start + 1} layout={doc.layout}
+                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={previewTime || doc.start + 1} layout={viewLayout ?? doc.layout}
                     channel={look.channel} onChange={(l) => change({ layout: l }, 'layout')}
                     framing={framing} framingBusy={framingBusy} pickFace={pickFace} onPickFace={setPickFace}
                     onApplyAll={applyLayout} applying={busy === 'apply-layout'} sourceHeight={look.source_height}
@@ -487,7 +489,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
               <>
                 <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={logoVersion} width={width}
                   start={doc.start} end={doc.end} title={doc.title} look={look} style={doc.style} captions={doc.lines}
-                  layout={doc.layout} overlays={doc.overlays}
+                  layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
                   framing={framing} pickFace={pickFace && tab === 'layout'} onTime={setPreviewTime}

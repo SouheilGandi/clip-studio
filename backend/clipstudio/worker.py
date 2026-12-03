@@ -604,6 +604,33 @@ class JobQueue:
             engine.thumbnail(video, thumb)
         return thumb
 
+    def upscale_preview(self, cid: int, t: float, win: list[float]) -> dict:
+        """Before / after AI upscale of one moment of the clip (the part the layout shows)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        job = self.db.job(c["job_id"]) or {}
+        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
+        if not src:
+            raise ValueError("source video not found")
+        if self.tools is None:
+            raise ValueError("no tools folder")
+        try:
+            engine.upscale_frame(src, t, win, self.tools, Path(job["workdir"]) / "upscale_preview" / str(cid))
+        except RuntimeError as e:
+            raise ValueError(str(e))
+        return {"before": "before.png", "after": "after.png", "v": int(time.time())}
+
+    def upscale_preview_file(self, cid: int, name: str) -> Path:
+        c = self.db.clip(cid)
+        job = self.db.job(c["job_id"]) if c else None
+        if not job or name not in ("before.png", "after.png"):
+            raise KeyError("not found")
+        p = Path(job["workdir"]) / "upscale_preview" / str(cid) / name
+        if not p.exists():
+            raise KeyError("not found")
+        return p
+
     def render_changed(self, clip_ids: list[int]) -> int:
         """Rebuild the video of clips edited since their last render (before export).
         Keeps their review status. Returns how many were rebuilt."""
