@@ -674,14 +674,16 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         acc = db.account(aid)
         if not acc or acc["platform"] != "instagram":
             raise HTTPException(404, "Instagram account not found")
-        tok = body.token.strip()
+        tok = social.clean_token(body.token)
         try:
             if body.ig_user_id.strip():
                 found = [social.instagram_account(tok, body.ig_user_id.strip())]
             else:
                 found = social.instagram_accounts(tok)
         except social.SocialError as e:
-            raise HTTPException(400, f"That token didn't work: {e}")
+            hint = (" The token looks cut off: on Meta's page use the copy button next to the token, "
+                    "or generate a new one, then paste it again.") if "parse" in str(e).lower() else ""
+            raise HTTPException(400, f"That token didn't work: {e}.{hint}")
         if not found:
             raise HTTPException(400, "The token works, but it can't reach any Instagram account. In the Meta "
                                      "configuration, add your Instagram accounts as assets, then generate the token again.")
@@ -694,7 +696,8 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         now = time.time()
 
         def link(target_id: int, f: dict) -> None:
-            db.set_account_auth(target_id, {"access_token": tok, "ig_user_id": f["ig_user_id"], "refreshed_at": now},
+            db.set_account_auth(target_id, {"access_token": tok, "ig_user_id": f["ig_user_id"], "refreshed_at": now,
+                                              "graph": f.get("graph") or social.graph_for(tok)},
                                 {"username": f["username"], "ig_user_id": f["ig_user_id"]})
             if f.get("username"):
                 db.rename_account(target_id, "@" + f["username"])
