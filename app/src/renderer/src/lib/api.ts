@@ -350,7 +350,7 @@ export class Api {
   publishPost = (id: number) => this.req<Post>(`/posts/${id}/publish`, { method: 'POST' })
   youtubeConnectUrl = (accountId: number) => this.req<{ url: string }>(`/oauth/youtube/start?account_id=${accountId}`)
   instagramToken = (accountId: number, token: string) =>
-    this.req<Account>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token }) })
+    this.req<Account & { connected_count?: number }>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token }) })
   disconnectAccount = (accountId: number) => this.req<Account>(`/accounts/${accountId}/disconnect`, { method: 'POST' })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
