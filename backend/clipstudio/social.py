@@ -201,6 +201,12 @@ def clean_token(raw: str) -> str:
     return re.sub(r"\s+", "", t).strip('"\'')
 
 
+def _code(body: bytes) -> str:
+    """" (190)" when Meta says the text isn't a valid token (OAuthException 190)."""
+    err = _json(body).get("error") if body else None
+    return " (190)" if isinstance(err, dict) and err.get("code") == 190 else ""
+
+
 def _other(graph: str) -> str:
     return FB_GRAPH if graph == IG_GRAPH else IG_GRAPH
 
@@ -254,7 +260,7 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
     if st < 300:
         add([p.get("instagram_business_account") for p in _json(body).get("data", [])])
     else:
-        errors.append(_error_text(st, body))
+        errors.append(_error_text(st, body) + _code(body))
     # accounts owned by / shared with the business portfolio (system users, Unified login)
     st, _h, body = http("GET", f"{FB_GRAPH}/me/businesses", params={
         "fields": f"instagram_business_accounts{ig},owned_instagram_accounts{ig}", "limit": "50", "access_token": token})
@@ -263,8 +269,8 @@ def _accounts_on(graph: str, token: str) -> list[dict]:
             for edge in ("instagram_business_accounts", "owned_instagram_accounts"):
                 add((b.get(edge) or {}).get("data"))
     else:
-        errors.append(_error_text(st, body))
-    if not found and errors and len(errors) == 2 and all("token" in e.lower() for e in errors):
+        errors.append(_error_text(st, body) + _code(body))
+    if not found and errors and len(errors) == 2 and all("token" in e.lower() or "(190)" in e for e in errors):
         raise SocialError(errors[0])
     if found:
         return list(found.values())

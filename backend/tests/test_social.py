@@ -34,6 +34,10 @@ class FakeNet:
             if len(self.uploaded) < total:
                 return 308, {"range": f"bytes=0-{len(self.uploaded) - 1}"}, b""
             return ok({"id": "vid123"})
+        if url.startswith(social.FB_GRAPH) and str((params or {}).get("access_token", "")).startswith("That"):
+            return 400, {}, json.dumps({"error": {"message": "Expected 1 '.' in the input", "code": 190}}).encode()
+        if url.startswith(social.IG_GRAPH) and str((params or {}).get("access_token", "")).startswith("That"):
+            return 400, {}, json.dumps({"error": {"message": "Cannot parse access token", "code": 190}}).encode()
         if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
             return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
         if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"].startswith(("EAAunified", "EAAempty")):
@@ -240,3 +244,12 @@ def test_unified_instagram_user_token(tmp_path, monkeypatch):
         raise AssertionError("should fail")
     except social.SocialError as e:
         assert "Some Page" in str(e)
+
+
+def test_text_that_is_not_a_token_is_called_invalid(monkeypatch):
+    monkeypatch.setattr(social, "http", FakeNet())
+    try:
+        social.instagram_accounts("That token didn't work: something")
+        raise AssertionError("should fail")
+    except social.SocialError as e:
+        assert "can't reach" not in str(e)
