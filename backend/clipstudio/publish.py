@@ -10,9 +10,14 @@ from pathlib import Path
 from typing import Callable
 
 from . import engine
-from .campaigns import normalize_rules
+from .campaigns import PLATFORMS, normalize_rules
 
-PLATFORMS = ("tiktok", "instagram", "youtube", "x")
+PLATFORM_NAMES = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube", "x": "X"}
+TEXT_KEYS = ("tiktok", "instagram", "youtube_title", "youtube", "x")
+# what the AI also says about each clip, kept next to the texts
+META_KEYS = ("sfw", "sfw_reason")
+# what you set per clip in the app, kept when the AI writes the texts again
+USER_KEYS = ("off", "allow")
 
 POST_PROMPT = """You write the post text for short clips I publish on TikTok, Instagram Reels,
 YouTube Shorts and X for a paid clipping campaign. For EACH clip below write:
@@ -21,10 +26,13 @@ YouTube Shorts and X for a paid clipping campaign. For EACH clip below write:
 - "youtube_title": a Shorts title (max 90 characters, no hashtags)
 - "youtube": a 1-2 sentence description ending with 3 hashtags including #shorts
 - "x": a post for X of max 240 characters in total: a hook line people reply to, then 1-2 hashtags
+- "sfw": true if the clip itself (what is said and the topic) is safe for work on a strict platform
+  like Instagram, false if it is sexual, crude, or otherwise likely to be limited there
+- "sfw_reason": a few words saying why when "sfw" is false, else ""
 Write in {language}. Never use clickbait that the clip does not deliver.
 {rules}
 Reply with ONLY a JSON object mapping each clip id to its texts, like:
-{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "...", "x": "..."}}}}
+{{"12": {{"tiktok": "...", "instagram": "...", "youtube_title": "...", "youtube": "...", "x": "...", "sfw": true, "sfw_reason": ""}}}}
 
 CLIPS:
 {clips}
@@ -35,7 +43,8 @@ def clip_text(segs, start: float, end: float) -> str:
     return " ".join(s["text"].strip() for s in segs if s["e"] > start and s["s"] < end).strip()
 
 
-def post_prompt(clips: list[dict], segs, rules: dict, language: str | None) -> str:
+def post_prompt(clips: list[dict], segs, rules: dict, language: str | None,
+                key_names: list[str] | None = None) -> str:
     r = normalize_rules(rules)
     lines = []
     if r["required_mentions"]:
@@ -46,6 +55,27 @@ def post_prompt(clips: list[dict], segs, rules: dict, language: str | None) -> s
         lines.append("- Never mention: " + "; ".join(r["banned"]))
     for x in r["other_rules"]:
         lines.append(f"- {x}")
+    names = [n for n in (key_names or []) if n.strip()]
+    if names and r["key_names"]:
+        lines.append("- Every text MUST name the people / show of this video, spelled exactly: " + ", ".join(names))
+    elif names:
+        lines.append("- The people / show in this video (spell them like this if you name them): " + ", ".join(names))
+    elif r["key_names"]:
+        lines.append("- Every text MUST name the guest / person / show of this video (from what is said)")
+    for p in PLATFORMS:
+        pr = r["platform_rules"][p]
+        key = "youtube title or description" if p == "youtube" else f'"{p}"'
+        name = PLATFORM_NAMES[p]
+        if pr["mentions"]:
+            lines.append(f"- The {key} text (and ONLY the {name} one) MUST include: " + ", ".join(pr["mentions"]))
+        if pr["hashtags"]:
+            lines.append(f"- The {key} text MUST include these hashtags: " + " ".join(pr["hashtags"]))
+        if pr["banned"]:
+            lines.append(f"- The {key} text must NOT contain these words: " + ", ".join(pr["banned"]))
+        for n in pr["notes"]:
+            lines.append(f"- {name} only: {n}")
+        if pr["strictness"] == "strict":
+            lines.append(f"- {name} is strict: keep the {key} text safe for work, no crude or sexual words")
     rules_txt = ("CAMPAIGN RULES (follow strictly):\n" + "\n".join(lines)) if lines else ""
     lang = {"en": "English", "fr": "French", "ar": "Arabic", "es": "Spanish"}.get(
         (r["language"] or language or "").lower(), "the same language as the clip")
@@ -66,8 +96,11 @@ def parse_posts(raw: str, ids: list[int]) -> dict[int, dict]:
         except ValueError:
             continue
         if cid in ids and isinstance(v, dict):
-            out[cid] = {key: str(v.get(key, "")).strip()[:2200]
-                        for key in ("tiktok", "instagram", "youtube_title", "youtube", "x")}
+            out[cid] = {key: str(v.get(key, "")).strip()[:2200] for key in TEXT_KEYS}
+            sfw = v.get("sfw")
+            out[cid]["sfw"] = None if sfw is None else (sfw if isinstance(sfw, bool)
+                                                          else str(sfw).strip().lower() in ("true", "yes", "1"))
+            out[cid]["sfw_reason"] = "" if out[cid]["sfw"] is not False else str(v.get("sfw_reason") or "").strip()[:200]
     if not out:
         raise ValueError("the AI answer had no post texts for these clips")
     return out
@@ -132,6 +165,40 @@ def parse_titles(raw: str) -> list[str]:
     return out
 
 
+NAMES_PROMPT = """Who is in this video? List the full names of the guest(s) / main people speaking and the
+name of the show, podcast or channel, as they should be written in a caption (correct spelling,
+proper capitalisation). Only names you are confident about from the information below.
+Video title: {title}
+Channel: {channel}
+Start of what is said:
+{text}
+
+Reply with ONLY a JSON array of at most 4 strings (e.g. ["Sarah Arabic", "The Apollo Show"]), [] if unknown."""
+
+
+def names_prompt(job: dict, segs) -> str:
+    text = " ".join(s["text"].strip() for s in segs)[:5000]
+    return NAMES_PROMPT.format(title=job.get("title") or "-", channel=job.get("channel") or "-", text=text or "(no speech)")
+
+
+def parse_names(raw: str) -> list[str]:
+    out = []
+    for x in _json_array(raw):
+        n = re.sub(r"\s+", " ", str(x)).strip().strip('"').strip()[:60]
+        if n and n.lower() not in {o.lower() for o in out}:
+            out.append(n)
+    return out[:4]
+
+
+def clean_names(names) -> list[str]:
+    out = []
+    for x in names or []:
+        n = re.sub(r"\s+", " ", str(x)).strip()[:60]
+        if n and n.lower() not in {o.lower() for o in out}:
+            out.append(n)
+    return out[:8]
+
+
 def clean_prompt(lines: list[dict], rules: dict) -> str:
     r = normalize_rules(rules)
     names = r["required_mentions"]
@@ -149,8 +216,10 @@ def parse_clean(raw: str, lines: list[dict]) -> list[dict]:
             for l, t in zip(lines, texts)]
 
 
-def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOptions, has_logo: bool) -> list[dict]:
-    """[{rule, ok, detail}] for one clip against its campaign rules. Empty without a campaign."""
+def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOptions, has_logo: bool,
+               key_names: list[str] | None = None) -> list[dict]:
+    """[{rule, ok, detail, platform?}] for one clip against its campaign rules. Empty without a
+    campaign. Checks of one platform's post text carry its name in "platform"."""
     if rules is None:
         return []
     r = normalize_rules(rules)
@@ -175,29 +244,100 @@ def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOption
         hits = [b for b in r["banned"] if len(b) > 2 and b.lower() in text]
         out.append({"rule": "Banned words", "ok": not hits,
                     "detail": ("mentions " + ", ".join(hits)) if hits else "none found in the speech"})
-    post = clip.get("post") or {}
-    if post and (r["required_mentions"] or r["hashtags"]):
-        need = r["required_mentions"] + r["hashtags"]
-        # X only counts once the clip has an X text (clips written before X was added don't)
-        plats = [p for p in ("tiktok", "instagram", "youtube", "x") if p != "x" or post.get("x")]
-        missing = [n for n in need if not all(n.lower() in (post.get(p) or "").lower() for p in plats)]
-        out.append({"rule": "Mentions & hashtags", "ok": not missing,
-                    "detail": ("missing " + ", ".join(missing)) if missing else "in every post text"})
+    if r["watermark_text"]:
+        out.append({"rule": "Watermark", "ok": bool(render.watermark), "detail": f'"{r["watermark_text"]}" on the clip'})
+    out += platform_checks(clip, r, key_names)
     return out
 
 
-def post_text_file(clip: dict) -> str:
+def platform_text(post: dict, platform: str) -> str:
+    if platform == "youtube":
+        return f"{post.get('youtube_title') or ''}\n{post.get('youtube') or ''}"
+    return post.get(platform) or ""
+
+
+def clip_platforms(clip: dict, rules: dict) -> list[str]:
+    """The platforms this clip goes to: the campaign's targets minus the ones unticked on the clip."""
+    r = normalize_rules(rules)
+    off = set((clip.get("post") or {}).get("off") or [])
+    return [p for p in (r["platforms"] or PLATFORMS) if p not in off]
+
+
+def postable(clip: dict, rules: dict | None) -> set[str]:
+    """Platforms a clip may be posted to: where it goes (campaign targets, not unticked) and not
+    held back as not safe for work on a strict platform (unless you allowed it). Without a
+    campaign, every platform."""
+    if rules is None:
+        return set(PLATFORMS)
+    r = normalize_rules(rules)
+    post = clip.get("post") or {}
+    return {p for p in clip_platforms(clip, r)
+            if not (r["platform_rules"][p]["strictness"] == "strict" and post.get("sfw") is False
+                    and p not in (post.get("allow") or []))}
+
+
+def platform_checks(clip: dict, rules: dict, key_names: list[str] | None = None) -> list[dict]:
+    """Checks of the post text of each platform the clip goes to (each with a "platform" key)."""
+    r = normalize_rules(rules)
+    post = clip.get("post") or {}
+    out = []
+    names = [n for n in (key_names or []) if n.strip()]
+    for p in clip_platforms(clip, r):
+        pr = r["platform_rules"][p]
+        if pr["strictness"] == "strict" and post.get("sfw") is False:
+            allowed = p in (post.get("allow") or [])
+            out.append({"rule": "Safe for work", "platform": p, "ok": allowed,
+                        "detail": ("you allowed it" if allowed else "the AI flagged this clip")
+                        + (f": {post['sfw_reason']}" if post.get("sfw_reason") else "")})
+        # X only counts once the clip has an X text (clips written before X was added don't)
+        if not post or (p == "x" and not post.get("x")):
+            continue
+        text = platform_text(post, p).lower()
+        need = r["required_mentions"] + r["hashtags"] + pr["mentions"] + pr["hashtags"]
+        if need:
+            missing = [n for n in need if n.lower() not in text]
+            out.append({"rule": "Mentions & hashtags", "platform": p, "ok": not missing,
+                        "detail": ("missing " + ", ".join(missing)) if missing else "all in the text"})
+        if r["key_names"]:
+            if names:
+                missing = [n for n in names if n.lower() not in text]
+                out.append({"rule": "Names", "platform": p, "ok": not missing,
+                            "detail": ("missing " + ", ".join(missing)) if missing else "named in the text"})
+            else:
+                out.append({"rule": "Names", "platform": p, "ok": False,
+                            "detail": "add the people / show of this video under Names"})
+        # the other platforms' tags must not leak here (e.g. an Instagram-only @handle on X)
+        others = {m for q in PLATFORMS if q != p for m in r["platform_rules"][q]["mentions"]} - set(need)
+        bad = [b for b in pr["banned"] if len(b) > 1 and b.lower() in text] + [m for m in others if m.lower() in text]
+        if pr["banned"] or others:
+            out.append({"rule": "Words to avoid", "platform": p, "ok": not bad,
+                        "detail": ("contains " + ", ".join(bad)) if bad else "none in the text"})
+    return out
+
+
+def post_text_file(clip: dict, platforms: list[str] | None = None) -> str:
+    """The post texts of a clip as a text file, for the platforms it goes to (default: all)."""
     p = clip.get("post") or {}
     if not p:
         return ""
-    return (f"TIKTOK\n{p.get('tiktok', '')}\n\nINSTAGRAM REELS\n{p.get('instagram', '')}\n\n"
-            f"YOUTUBE SHORTS\nTitle: {p.get('youtube_title', '')}\n{p.get('youtube', '')}\n"
-            + (f"\nX\n{p['x']}\n" if p.get("x") else ""))
+    plats = platforms if platforms is not None else list(PLATFORMS)
+    parts = []
+    if "tiktok" in plats:
+        parts.append(f"TIKTOK\n{p.get('tiktok', '')}\n")
+    if "instagram" in plats:
+        parts.append(f"INSTAGRAM REELS\n{p.get('instagram', '')}\n")
+    if "youtube" in plats:
+        parts.append(f"YOUTUBE SHORTS\nTitle: {p.get('youtube_title', '')}\n{p.get('youtube', '')}\n")
+    if "x" in plats and p.get("x"):
+        parts.append(f"X\n{p['x']}\n")
+    return "\n".join(parts)
 
 
-def export_clips(clips: list[tuple[dict, dict]], dest: Path, x_files: dict | None = None) -> list[Path]:
+def export_clips(clips: list[tuple[dict, dict]], dest: Path, x_files: dict | None = None,
+                 platforms: dict | None = None) -> list[Path]:
     """Copy approved clips (with their post texts) into dest. clips = [(clip, job)].
-    x_files = {clip id: X version}: copied next to the clip as <name>_X.mp4."""
+    x_files = {clip id: X version}: copied next to the clip as <name>_X.mp4.
+    platforms = {clip id: [platforms]}: which post texts go in its text file (default: all)."""
     dest.mkdir(parents=True, exist_ok=True)
     out = []
     for c, job in clips:
@@ -210,7 +350,7 @@ def export_clips(clips: list[tuple[dict, dict]], dest: Path, x_files: dict | Non
         xf = (x_files or {}).get(c["id"])
         if xf and Path(xf).exists():
             shutil.copy2(xf, dest / f"{name}_X.mp4")
-        txt = post_text_file(c)
+        txt = post_text_file(c, (platforms or {}).get(c["id"]))
         if txt:
             (dest / f"{name}.txt").write_text(txt, encoding="utf-8")
         out.append(target)

@@ -98,7 +98,36 @@ class JobQueue:
         segs = self._segs(job)
         _opts, render, _g = self._options(job)
         has_logo = bool(camp.get("logo_path") and Path(camp["logo_path"]).exists())
-        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo) for c in clips}
+        names = (job.get("options") or {}).get("key_names") or []
+        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo, names) for c in clips}
+
+    def key_names(self, jid: int, detect: bool = False) -> list[str]:
+        """The people / show of a project (job options "key_names"), found by the AI the first
+        time they are needed (or when `detect` asks again)."""
+        job = self.db.job(jid)
+        if not job:
+            raise KeyError("job not found")
+        opts = job.get("options") or {}
+        if "key_names" in opts and not detect:
+            return opts["key_names"]
+        segs = self._segs(job)
+        if not segs and not job.get("title"):
+            return opts.get("key_names") or []
+        try:
+            names, _p = ask(publish.names_prompt(job, segs), self.settings.get(), parse=publish.parse_names)
+        except ProviderError as e:
+            raise ValueError(str(e))
+        return self.set_key_names(jid, names)
+
+    def set_key_names(self, jid: int, names: list[str]) -> list[str]:
+        job = self.db.job(jid)
+        if not job:
+            raise KeyError("job not found")
+        names = publish.clean_names(names)
+        self.db.update_job(jid, options={**(job.get("options") or {}), "key_names": names})
+        self._emit_job(jid)
+        self.hub.publish({"type": "clips", "job_id": jid})
+        return names
 
     def write_posts(self, jid: int, clip_ids: list[int] | None = None, only_missing: bool = False) -> int:
         """Ask the AI for post texts for clips of a project. Returns how many got texts."""
@@ -113,14 +142,23 @@ class JobQueue:
         lang = None
         if job.get("workdir") and (Path(job["workdir"]) / "meta.json").exists():
             lang = json.loads((Path(job["workdir"]) / "meta.json").read_text(encoding="utf-8")).get("language")
-        prompt = publish.post_prompt(clips, self._segs(job), (camp or {}).get("rules") or {}, lang)
+        rules = (camp or {}).get("rules") or {}
+        names = (job.get("options") or {}).get("key_names")
+        if names is None:
+            try:
+                names = self.key_names(jid)
+            except ValueError:
+                names = []
+        prompt = publish.post_prompt(clips, self._segs(job), rules, lang, names)
         ids = [c["id"] for c in clips]
         try:
             posts, _provider = ask(prompt, self.settings.get(), parse=lambda raw: publish.parse_posts(raw, ids))
         except ProviderError as e:
             raise ValueError(str(e))
+        old = {c["id"]: c.get("post") or {} for c in clips}
         for cid, post in posts.items():
-            self.db.update_clip(cid, post=post)
+            keep = {k: old[cid][k] for k in publish.USER_KEYS if k in old[cid]}
+            self.db.update_clip(cid, post={**post, **keep})
         self.hub.publish({"type": "clips", "job_id": jid})
         return len(posts)
 
@@ -197,7 +235,11 @@ class JobQueue:
                     x_files[c["id"]] = self.x_version(c["id"])
                 except Exception:
                     traceback.print_exc()
-        files = publish.export_clips(picked, dest, x_files)
+        plats = {}
+        for c, job in picked:
+            camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            plats[c["id"]] = publish.clip_platforms(c, (camp or {}).get("rules") or {})
+        files = publish.export_clips(picked, dest, x_files, plats)
         now = time.time()
         for c, job in picked:
             self.db.update_clip(c["id"], exported_at=now)
@@ -480,7 +522,10 @@ class JobQueue:
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
                 "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
                 "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity}
-                         if render.logo else None)}
+                         if render.logo else None),
+                "watermark": ({"text": render.watermark, "opacity": render.watermark_opacity,
+                               "size": render.watermark_size, "pos": render.watermark_pos}
+                              if render.watermark else None)}
 
     def apply_style_everywhere(self, cid: int) -> int:
         """Make this clip's style the campaign's (or, with no campaign, the project's).
@@ -606,14 +651,17 @@ class JobQueue:
         self.db.update_clip(cid, status=status, path=str(out), error=None,
                             **({"needs_render": 0} if fresh else {}))
 
-    def x_version(self, cid: int, cancel=lambda: False) -> Path:
-        """The 4:5 "headline post" version of a clip for X (engine.render_x_clip), made next to
-        the clip in clips/x/ and made again whenever the clip was rendered again since."""
+    def x_version(self, cid: int, cancel=lambda: False, force: bool = False) -> Path:
+        """The video that goes to X: the vertical clip, or (campaign "Clips on X" = headline, or
+        `force`) the 4:5 "headline post" version (engine.render_x_clip), made next to the clip in
+        clips/x/ and made again whenever the clip was rendered again since."""
         self.render_changed([cid])
         c = self.db.clip(cid)
         if not c or not c.get("path") or not Path(c["path"]).exists():
             raise ValueError("the clip's video file is missing, open the clip and export it again")
         vertical = Path(c["path"])
+        if not force and not self.x_headline(self.db.job(c["job_id"]) or {}):
+            return vertical
         out = vertical.parent / "x" / vertical.name
         with self._x_lock:
             if out.exists() and out.stat().st_mtime >= vertical.stat().st_mtime:
@@ -629,15 +677,21 @@ class JobQueue:
         return out
 
     def x_headline(self, job: dict) -> bool:
-        """True when the project's campaign sends the 4:5 headline version to X (the default)."""
+        """True when the project's campaign sends the 4:5 headline version to X (off by default:
+        X gets the same vertical clip)."""
         camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
-        return normalize_rules((camp or {}).get("rules")).get("x_style") != "vertical"
+        return normalize_rules((camp or {}).get("rules")).get("x_style") == "headline"
 
     def x_wanted(self, job: dict) -> bool:
-        """True when export should add the X version: the campaign posts to an X account by default."""
+        """True when export should add the X headline version: the campaign uses it and its
+        clips go to X (X is one of its platforms, or it posts to an X account by default)."""
+        if not self.x_headline(job):
+            return False
         camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        rules = normalize_rules((camp or {}).get("rules"))
         ids = set((camp or {}).get("posting", {}).get("account_ids") or [])
-        return self.x_headline(job) and any(a["platform"] == "x" and a["id"] in ids for a in self.db.accounts())
+        return ("x" in rules["platforms"]
+                or any(a["platform"] == "x" and a["id"] in ids for a in self.db.accounts()))
 
     def thumbnail(self, cid: int) -> Path:
         """A small JPEG frame of the clip for the grid, made once next to the clip file."""
