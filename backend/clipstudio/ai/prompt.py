@@ -60,8 +60,10 @@ Scouts found the candidates below. Choose the {n} best (fewer only if the rest a
 {good}
 {guidance}{taste}
 For each chosen clip set EXACT boundaries inside its excerpt:
-- "start_quote": the first 4-8 words of the clip, copied exactly from the transcript (the hook line).
-- "end_quote": the last 4-8 words of the clip, copied exactly (the payoff line), so it ends cleanly.
+- "start_quote": the first 4-8 words of the clip, copied exactly from the transcript. It must be the
+  START of a sentence or of a speaker's turn (the hook line), never words from the middle of a sentence.
+- "end_quote": the last 4-8 words of the clip, copied exactly: the END of the payoff sentence, so it
+  never stops mid-sentence.
 - Also give "start" / "end" in seconds. Length {min_len}-{max_len} s. Chosen clips must not overlap.
 Mark each clip 0-10 on: hook, payoff, standalone, emotion, reach{rules_key}. Be strict: 9-10 is rare.
 Give a short reason (max 12 words) for each mark.
