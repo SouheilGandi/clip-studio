@@ -349,8 +349,8 @@ export class Api {
   /** post now through the API (also retries a failed post) */
   publishPost = (id: number) => this.req<Post>(`/posts/${id}/publish`, { method: 'POST' })
   youtubeConnectUrl = (accountId: number) => this.req<{ url: string }>(`/oauth/youtube/start?account_id=${accountId}`)
-  instagramToken = (accountId: number, token: string) =>
-    this.req<Account & { connected_count?: number }>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token }) })
+  instagramToken = (accountId: number, token: string, igUserId = '') =>
+    this.req<Account & { connected_count?: number }>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token, ig_user_id: igUserId }) })
   disconnectAccount = (accountId: number) => this.req<Account>(`/accounts/${accountId}/disconnect`, { method: 'POST' })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
