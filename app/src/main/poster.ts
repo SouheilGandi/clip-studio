@@ -5,13 +5,14 @@ import { BrowserWindow, WebContentsView, session, clipboard, shell, ipcMain, nat
 import { join } from 'path'
 import { ICON_PNG } from './icon'
 
-type Platform = 'tiktok' | 'instagram' | 'youtube'
+type Platform = 'tiktok' | 'instagram' | 'youtube' | 'x'
 export interface Account { id: number; platform: Platform; name: string; login_url: string; upload_url: string }
 interface Prepared {
   post: { id: number; platform: Platform; clip_title: string; campaign_name: string | null; url: string | null }
   file: string
   caption: string
   title: string
+  note?: string
   upload_url: string
   link_pattern: string
   account: Account | null
@@ -84,6 +85,12 @@ window.__cs = window.__cs || (() => {
       file: ['input[type=file][name="Filedata"]', 'input[type=file]'],
       caption: ['#description-textarea #textbox', '[aria-label^="Tell viewers"]'],
       title: ['#title-textarea #textbox', '[aria-label^="Add a title"]']
+    },
+    x: {
+      // the compose box (x.com/compose/post opens it as a dialog over the timeline)
+      file: ['div[role="dialog"] input[type=file][data-testid="fileInput"]', 'input[type=file][data-testid="fileInput"]', 'input[type=file][accept*="video"]'],
+      caption: ['div[role="dialog"] [data-testid="tweetTextarea_0"][contenteditable="true"]', '[data-testid="tweetTextarea_0"][contenteditable="true"]', '[data-testid="tweetTextarea_0"]'],
+      title: []
     }
   }
   return {
@@ -117,12 +124,16 @@ window.__cs = window.__cs || (() => {
       if (r.getAttribute('aria-checked') !== 'true') r.click()
       return true
     },
-    links: (re) => {
+    links: (re, platform) => {
       const rx = new RegExp(re, 'g')
-      const pool = [location.href, ...Array.from(document.querySelectorAll('a[href]')).map((a) => a.href)]
-      const body = document.body ? document.body.innerText.slice(0, 200000) : ''
+      // X: the timeline behind the compose box is full of other people's posts, so only trust
+      // the "Your post was sent · View" toast and the page address
+      const pool = platform === 'x'
+        ? [location.href, ...Array.from(document.querySelectorAll('[data-testid="toast"] a[href], [role="alert"] a[href]')).map((a) => a.href)]
+        : [location.href, ...Array.from(document.querySelectorAll('a[href]')).map((a) => a.href),
+          document.body ? document.body.innerText.slice(0, 200000) : '']
       const out = new Set()
-      for (const s of [...pool, body]) for (const m of s.matchAll(rx)) out.add(m[0])
+      for (const s of pool) for (const m of s.matchAll(rx)) out.add(m[0])
       return Array.from(out)
     },
     needsLogin: () => /\\/login|accounts\\.google\\.com|\\/accounts\\/login|signin/i.test(location.href)
@@ -267,7 +278,7 @@ async function step(p: Poster): Promise<void> {
       return
     }
     // spot the post link (ignore links that were already on the page before we uploaded)
-    const links = (await evaluate<string[]>(p, `__cs.links(${JSON.stringify(p.prep.link_pattern)})`)) ?? []
+    const links = (await evaluate<string[]>(p, `__cs.links(${JSON.stringify(p.prep.link_pattern)}, ${pj})`)) ?? []
     if (!p.attached) p.baseline = new Set(links)
     else {
       const fresh = links.find((l) => !p.baseline?.has(l))
@@ -318,6 +329,7 @@ async function step(p: Poster): Promise<void> {
     if (p.link) return
     if (done) sendState(p, plat === 'instagram' ? 'Caption filled. Check the crop/cover, then press Share on the page.'
       : plat === 'youtube' ? 'Title and description filled. Click Next to Visibility, pick Public, then Publish.'
+        : plat === 'x' ? `Text filled. Wait until the video finishes uploading, then press Post.${p.prep.note ? ` ${p.prep.note}` : ''}`
         : 'Caption filled. Check it, then press Post on the page.', 'ok')
     else if (gaveUp) sendState(p, 'The page would not take the caption. It is copied: click the caption box and press Ctrl+V.', 'warn')
     else if (plat === 'instagram') sendState(p, 'Video attached. Click Next until the caption box shows, it fills by itself.')
@@ -379,7 +391,7 @@ export async function openPoster(postId: number): Promise<{ ok: boolean; error?:
   clipboard.writeText(prep.caption) // fallback: always ready to paste
   layout(p)
   win.on('resize', () => layout(p))
-  win.webContents.on('did-finish-load', () => sendState(p))
+  win.webContents.on('did-finish-load', () => sendState(p, prep.note || undefined, prep.note ? 'warn' : ''))
   win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(barHtml()))
   site.webContents.loadURL(prep.upload_url)
   p.timer = setInterval(() => { step(p).catch(() => {}) }, 1500)

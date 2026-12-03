@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
 );
 CREATE TABLE IF NOT EXISTS accounts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  platform TEXT NOT NULL,           -- tiktok | instagram | youtube
+  platform TEXT NOT NULL,           -- tiktok | instagram | youtube | x
   name TEXT NOT NULL,               -- how you call it, e.g. @mypage
   created_at REAL NOT NULL
 );
@@ -85,7 +85,7 @@ MIGRATIONS = [
     ("clips", "layout", "TEXT"),     # JSON: {mode, cam, split} for this clip
     ("clips", "overlays", "TEXT"),   # JSON: images on this clip [{file, x, y, w, opacity, s, e}]
     ("jobs", "channel", "TEXT"),     # uploader / streamer, to remember their webcam box
-    ("clips", "post", "TEXT"),       # JSON: post texts {tiktok, instagram, youtube_title, youtube}
+    ("clips", "post", "TEXT"),       # JSON: post texts {tiktok, instagram, youtube_title, youtube, x}
     ("clips", "exported_at", "REAL"),
     ("clips", "needs_render", "INTEGER DEFAULT 0"),  # edited since the last render (rendered on export)
     ("campaigns", "posting", "TEXT"),  # JSON: {account_ids: [...], slots: ["14:00", ...] or []}

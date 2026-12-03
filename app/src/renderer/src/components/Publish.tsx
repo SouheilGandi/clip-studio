@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, PackageCheck, Sparkles } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, Copy, Film, Loader2, PackageCheck, Sparkles } from 'lucide-react'
 import { Api, Clip, PostTexts, RuleCheck } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
@@ -22,12 +22,13 @@ export function RuleChecks({ checks }: { checks?: RuleCheck[] }) {
   )
 }
 
-const EMPTY: PostTexts = { tiktok: '', instagram: '', youtube_title: '', youtube: '' }
+const EMPTY: PostTexts = { tiktok: '', instagram: '', youtube_title: '', youtube: '', x: '' }
 const FIELDS: { key: keyof PostTexts; label: string; rows: number }[] = [
   { key: 'tiktok', label: 'TikTok caption', rows: 2 },
   { key: 'instagram', label: 'Instagram Reels caption', rows: 3 },
   { key: 'youtube_title', label: 'YouTube Shorts title', rows: 1 },
-  { key: 'youtube', label: 'YouTube Shorts description', rows: 2 }
+  { key: 'youtube', label: 'YouTube Shorts description', rows: 2 },
+  { key: 'x', label: 'X post (max 280 characters)', rows: 2 }
 ]
 
 function CopyBtn({ text }: { text: string }) {
@@ -43,6 +44,7 @@ function CopyBtn({ text }: { text: string }) {
 export function PostPanel({ api, clip }: { api: Api; clip: Clip }) {
   const [post, setPost] = useState<PostTexts>(clip.post ?? EMPTY)
   const [busy, setBusy] = useState<'write' | 'save' | null>(null)
+  const [xBusy, setXBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const saved = JSON.stringify(clip.post ?? EMPTY)
   useEffect(() => { setPost(clip.post ?? EMPTY) }, [clip.id, saved]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -66,11 +68,24 @@ export function PostPanel({ api, clip }: { api: Api; clip: Clip }) {
           {busy === 'write' ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {clip.post ? 'Rewrite with AI' : 'Write with AI'}
         </Button>
         <span className="text-xs text-muted">Follows the campaign's mentions, hashtags and language. Edits save by themselves.</span>
+        <Button size="sm" variant="ghost" className="ml-auto" disabled={xBusy}
+          title="The 4:5 version that goes to X: hook title in a bar on top, the whole video below"
+          onClick={async () => {
+            setXBusy(true)
+            try { const { path } = await api.xVersion(clip.id); window.desktop.openPath(path) } catch (e) { toast.error(e) } finally { setXBusy(false) }
+          }}>
+          {xBusy ? <Loader2 size={13} className="animate-spin" /> : <Film size={13} />} X version
+        </Button>
       </div>
       {FIELDS.map((f) => (
         <div key={f.key}>
-          <div className="flex items-center justify-between"><Label>{f.label}</Label><CopyBtn text={post[f.key]} /></div>
-          <Textarea rows={f.rows} value={post[f.key]} onChange={(e) => setPost({ ...post, [f.key]: e.target.value })} />
+          <div className="flex items-center justify-between"><Label>{f.label}</Label>
+            <span className="flex items-center gap-3">
+              {f.key === 'x' && <span className={cn('text-[11px]', (post.x ?? '').length > 280 ? 'text-bad' : 'text-muted')}>{(post.x ?? '').length}/280</span>}
+              <CopyBtn text={post[f.key] ?? ''} />
+            </span></div>
+          <Textarea rows={f.rows} value={post[f.key] ?? ''} placeholder={f.key === 'x' && !post.x ? post.tiktok : undefined}
+            onChange={(e) => setPost({ ...post, [f.key]: e.target.value })} />
         </div>
       ))}
       {err && <p className="text-xs text-bad">{err}</p>}

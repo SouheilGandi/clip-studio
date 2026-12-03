@@ -31,7 +31,9 @@ DEFAULT_RULES: dict = {
     "other_rules": [],        # anything else worth keeping in front of the user
     "style": {},              # caption / hook title style for every clip (styles.py), partial
     "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split}
+    "x_style": "headline",    # what goes to X: "headline" (4:5, hook title bar on top) | "vertical" (the 9:16 clip)
 }
+X_STYLES = ("headline", "vertical")
 
 EXTRACT_PROMPT = """You read the rules of a short-form video clipping campaign (content rewards /
 clipping programs) and turn them into settings for my clipping app.
@@ -53,7 +55,8 @@ Reply with ONLY one JSON object, no text around it, with exactly these keys:
   "banned": ["things that must NOT appear: words, topics, competitor names, content types"],
   "picking_guidance": "what kind of moments the clips must focus on, written as an
                        instruction for the person picking moments from the video",
-  "other_rules": ["every other rule worth remembering (posting, formatting, deadlines, platforms)"]
+  "other_rules": ["every other rule worth remembering (posting, formatting, deadlines, platforms)"],
+  "x_style": "vertical" if the rules require vertical 9:16 videos on X (Twitter), else "headline"
 }}
 Use null or [] when the rules say nothing. Do not invent rules.
 
@@ -131,6 +134,8 @@ def normalize_rules(d: dict | None) -> dict:
     out["style"] = clean_style(d.get("style") if isinstance(d.get("style"), dict) else {})
     from .engine import clean_layout
     out["layout"] = clean_layout(d.get("layout"), per_clip=False)
+    xs = str(d.get("x_style") or "headline").lower()
+    out["x_style"] = xs if xs in X_STYLES else "headline"
     return out
 
 

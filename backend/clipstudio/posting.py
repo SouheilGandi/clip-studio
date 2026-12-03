@@ -10,8 +10,11 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-PLATFORMS = ("tiktok", "instagram", "youtube")
-PLATFORM_NAMES = {"tiktok": "TikTok", "instagram": "Instagram Reels", "youtube": "YouTube Shorts"}
+PLATFORMS = ("tiktok", "instagram", "youtube", "x")
+PLATFORM_NAMES = {"tiktok": "TikTok", "instagram": "Instagram Reels", "youtube": "YouTube Shorts", "x": "X"}
+# X accounts without Premium can only post videos up to 2 min 20 s
+X_MAX_SECONDS = 140
+X_MAX_CHARS = 280
 DEFAULT_SLOTS = ["14:00", "19:00", "01:00"]   # local time (Lagos for Sou): US afternoon / evening
 MISSED_AFTER_S = 2 * 3600   # a due post not posted within 2 h moves to the next free slot
 
@@ -20,17 +23,20 @@ UPLOAD_URLS = {
     "tiktok": "https://www.tiktok.com/tiktokstudio/upload",
     "instagram": "https://www.instagram.com/",
     "youtube": "https://www.youtube.com/upload",
+    "x": "https://x.com/compose/post",
 }
 LOGIN_URLS = {
     "tiktok": "https://www.tiktok.com/login",
     "instagram": "https://www.instagram.com/accounts/login/",
     "youtube": "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://studio.youtube.com/",
+    "x": "https://x.com/i/flow/login",
 }
 
 POST_LINK = {
     "tiktok": re.compile(r"https?://(?:www\.)?tiktok\.com/@[\w.\-]+/video/\d+"),
     "instagram": re.compile(r"https?://(?:www\.)?instagram\.com/(?:[\w.]+/)?(?:reel|p)/[\w\-]+"),
     "youtube": re.compile(r"https?://(?:www\.)?(?:youtube\.com/shorts/[\w\-]{6,}|youtu\.be/[\w\-]{6,})"),
+    "x": re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/\w{1,15}/status/\d+"),
 }
 
 
@@ -76,4 +82,27 @@ def caption_for(platform: str, post: dict | None, fallback_title: str = "") -> d
     p = post or {}
     if platform == "youtube":
         return {"title": (p.get("youtube_title") or fallback_title or "")[:100], "caption": p.get("youtube") or ""}
+    if platform == "x":
+        # clips written before X was added have no X text: the TikTok caption is the closest fit
+        text = p.get("x") or p.get("tiktok") or fallback_title or ""
+        return {"title": "", "caption": fit_x(text)}
     return {"title": "", "caption": p.get(platform) or fallback_title or ""}
+
+
+def fit_x(text: str, limit: int = X_MAX_CHARS) -> str:
+    """Trim a post to X's 280 characters, dropping whole hashtags/words from the end first."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    words = text.split(" ")
+    while words and len(" ".join(words)) > limit:
+        words.pop()
+    return " ".join(words) or text[:limit]
+
+
+def length_note(platform: str, seconds: float) -> str:
+    """A warning to show before posting when the clip is too long for the platform."""
+    if platform == "x" and seconds > X_MAX_SECONDS:
+        return (f"This clip is {int(seconds)} s. X only takes videos up to {X_MAX_SECONDS} s "
+                "on accounts without Premium, so trim it first if X refuses it.")
+    return ""

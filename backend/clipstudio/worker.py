@@ -47,6 +47,7 @@ class JobQueue:
         self._running: set[int] = set()
         self._lock = threading.Lock()
         self._framing_locks: dict[str, threading.Lock] = {}
+        self._x_lock = threading.Lock()  # one X version render at a time
         self._last_emit: dict[int, float] = {}
         self._stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
@@ -189,7 +190,14 @@ class JobQueue:
                 except ValueError:
                     failed_posts += 1
             picked += [(c, job) for c in self.db.clips(jid) if wanted(c)]
-        files = publish.export_clips(picked, dest)
+        x_files = {}
+        for c, job in picked:
+            if self.x_wanted(job):
+                try:
+                    x_files[c["id"]] = self.x_version(c["id"])
+                except Exception:
+                    traceback.print_exc()
+        files = publish.export_clips(picked, dest, x_files)
         now = time.time()
         for c, job in picked:
             self.db.update_clip(c["id"], exported_at=now)
@@ -597,6 +605,39 @@ class JobQueue:
         fresh = all(now.get(k) == c.get(k) for k in self.EDIT_KEYS)  # not edited while rendering
         self.db.update_clip(cid, status=status, path=str(out), error=None,
                             **({"needs_render": 0} if fresh else {}))
+
+    def x_version(self, cid: int, cancel=lambda: False) -> Path:
+        """The 4:5 "headline post" version of a clip for X (engine.render_x_clip), made next to
+        the clip in clips/x/ and made again whenever the clip was rendered again since."""
+        self.render_changed([cid])
+        c = self.db.clip(cid)
+        if not c or not c.get("path") or not Path(c["path"]).exists():
+            raise ValueError("the clip's video file is missing, open the clip and export it again")
+        vertical = Path(c["path"])
+        out = vertical.parent / "x" / vertical.name
+        with self._x_lock:
+            if out.exists() and out.stat().st_mtime >= vertical.stat().st_mtime:
+                return out
+            job = self.db.job(c["job_id"]) or {}
+            if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
+                raise ValueError("the source video was already cleaned up, so the X version can't be made")
+            job, _wd, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
+            an = self.framing(c, cancel, job)
+            style = self.style_for(c, job)
+            engine.render_x_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,
+                                 style=style, captions=c.get("captions"), fonts=self.fonts, analysis=an)
+        return out
+
+    def x_headline(self, job: dict) -> bool:
+        """True when the project's campaign sends the 4:5 headline version to X (the default)."""
+        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        return normalize_rules((camp or {}).get("rules")).get("x_style") != "vertical"
+
+    def x_wanted(self, job: dict) -> bool:
+        """True when export should add the X version: the campaign posts to an X account by default."""
+        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        ids = set((camp or {}).get("posting", {}).get("account_ids") or [])
+        return self.x_headline(job) and any(a["platform"] == "x" and a["id"] in ids for a in self.db.accounts())
 
     def thumbnail(self, cid: int) -> Path:
         """A small JPEG frame of the clip for the grid, made once next to the clip file."""
