@@ -71,8 +71,8 @@ function usePreviewWidth() {
     if (!el) return
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect()
-      // room left for the play bar (~28px) and the trim bar (~90px) under the preview
-      setW(Math.max(200, Math.min(r.width - 16, Math.floor((r.height - 130) * 9 / 16))))
+      // room left for the stage padding, the play bar (~28px) and the trim bar (~90px) under the preview
+      setW(Math.max(200, Math.min(r.width - 56, Math.floor((r.height - 190) * 9 / 16))))
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -360,16 +360,20 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const canUndo = history.current.stack.length > 0
 
   return (
-    <div className="relative flex h-[calc(100vh-40px)] flex-col gap-3 overflow-hidden">
+    <div className="relative flex h-[calc(100vh-108px)] flex-col gap-3 overflow-hidden">
       {/* top bar */}
       <div className="flex shrink-0 items-center gap-3">
-        <Button size="sm" variant="ghost" onClick={() => { save(); onBack() }}><ArrowLeft size={15} /> All clips</Button>
-        <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost" disabled={pos <= 0} onClick={() => go(-1)} title="Previous clip (←)"><ChevronLeft size={16} /></Button>
-          <span className="text-xs tabular-nums text-muted">{pos + 1} / {list.length}</span>
-          <Button size="sm" variant="ghost" disabled={pos < 0 || pos >= list.length - 1} onClick={() => go(1)} title="Next clip (→)"><ChevronRight size={16} /></Button>
+        <button onClick={() => { save(); onBack() }} title="All clips" aria-label="Back to all clips"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-panel text-ink transition-colors hover:bg-panel-2 cursor-pointer"><ArrowLeft size={16} /></button>
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-display text-lg font-bold leading-tight">{doc?.title || clip?.title || 'Untitled clip'}</div>
+          <div className="flex items-center gap-1 text-xs text-dim">
+            <button disabled={pos <= 0} onClick={() => go(-1)} title="Previous clip (←)" aria-label="Previous clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronLeft size={14} /></button>
+            <span className="tabular-nums">Clip {pos + 1} of {list.length}</span>
+            <button disabled={pos < 0 || pos >= list.length - 1} onClick={() => go(1)} title="Next clip (→)" aria-label="Next clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronRight size={14} /></button>
+            <span className="truncate">· {job?.title || job?.source}</span>
+          </div>
         </div>
-        <div className="min-w-0 flex-1 truncate text-sm text-muted">{job?.title || job?.source}</div>
         <span className="flex items-center gap-1.5 text-xs text-muted">
           {saving === 'saving' ? <><Loader2 size={13} className="animate-spin" /> Saving…</>
             : saving === 'saved' ? <><CloudCheck size={14} className="text-good" /> Saved</>
@@ -383,36 +387,36 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
           <Button size="sm" onClick={() => review('reset')} disabled={!!busy}><RotateCcw size={14} /> Back to review</Button>
         ) : (
           <>
-            <Button size="sm" variant="danger" disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('reject')} title="R"><X size={14} /> Reject</Button>
-            <Button size="sm" className="bg-good/20 text-good hover:bg-good/30" disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('approve')} title="A"><Check size={14} /> Approve</Button>
+            <Button disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('reject')} title="Reject (R)"><X size={15} /> Reject</Button>
+            <Button variant="primary" disabled={!!busy || clip?.status !== 'ready'} onClick={() => review('approve')} title="Approve and open the next clip (A)"><Check size={15} /> Approve &amp; next</Button>
           </>
         )}
       </div>
 
       {!clip ? (
         <div className="grid min-h-0 flex-1 grid-cols-[400px_1fr] gap-5">
-          <Skeleton className="h-full" />
+          <Skeleton className="h-full rounded-3xl" />
           <div className="grid place-items-center"><Skeleton className="aspect-[9/16] h-[80%]" /></div>
         </div>
       ) : !editable ? (
-        <div className="grid flex-1 place-items-center rounded-xl border border-line text-sm text-muted">
+        <div className="grid flex-1 place-items-center rounded-3xl bg-stage text-sm text-muted">
           <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> This clip is still being made. It opens here when it is ready.</span>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(340px,400px)_1fr] gap-5">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(340px,400px)_1fr] gap-5 2xl:grid-cols-[400px_1fr_240px]">
           {/* tools */}
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-panel">
-            <div className="grid shrink-0 grid-cols-7 border-b border-line">
+          <div className="flex min-h-0 flex-col overflow-hidden rounded-3xl bg-panel">
+            <div role="tablist" aria-label="Editor tools" className="flex shrink-0 flex-wrap gap-1.5 p-4 pb-3">
               {TABS.map((t) => (
-                <button key={t.id} onClick={() => setTab(t.id)}
-                  className={cn('flex flex-col items-center gap-1 py-2.5 text-[11px] cursor-pointer transition-colors',
-                    tab === t.id ? 'bg-panel-2 text-ink' : 'text-muted hover:text-ink')}>
-                  <span className="relative"><t.icon size={16} className={tab === t.id ? 'text-accent' : ''} />
-                    {t.id === 'post' && newPlatformTabs() && <span className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-accent" />}</span> {t.label}
+                <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
+                  className={cn('relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] cursor-pointer transition-colors',
+                    tab === t.id ? 'bg-ink font-semibold text-bg' : 'bg-panel-2 text-muted hover:text-ink')}>
+                  <t.icon size={14} /> {t.label}
+                  {t.id === 'post' && newPlatformTabs() && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-accent ring-2 ring-panel" />}
                 </button>
               ))}
             </div>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 pt-1">
               {!doc || !look ? <div className="space-y-3"><Skeleton className="h-9" /><Skeleton className="h-24" /><Skeleton className="h-16" /></div> : <>
                 {tab === 'clip' && <>
                   <div className="space-y-2">
@@ -523,7 +527,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
           </div>
 
           {/* preview + trim */}
-          <div ref={previewBox} className="flex min-h-0 flex-col items-center justify-center gap-3">
+          <div ref={previewBox} className="flex min-h-0 flex-col items-center justify-center gap-4 rounded-3xl bg-stage p-5">
             {doc && look && job ? (
               <>
                 <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={logoVersion} width={width}
@@ -537,7 +541,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     if (pickFace && l.subject) { setPickFace(false); toast('Following that person.') }
                   }} />
                 {framingBusy && <p className="-mt-2 flex items-center gap-1.5 text-[11px] text-muted"><Loader2 size={11} className="animate-spin" /> Finding faces, speakers and shots…</p>}
-                <div className="w-full max-w-lg">
+                <div className="w-full max-w-2xl">
                   <TrimBar start={doc.start} end={doc.end} duration={job.duration ?? 0} segments={segments.length ? segments : undefined}
                     onChange={(s, e) => change({ start: s, end: e }, 'trim')} />
                 </div>
@@ -546,13 +550,33 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
               <Skeleton className="aspect-[9/16]" style={{ width }} />
             )}
           </div>
+
+          {/* why the AI picked it, at a glance (wide windows) */}
+          <aside className="hidden min-h-0 flex-col gap-3 overflow-y-auto 2xl:flex">
+            <div className="rounded-3xl bg-panel p-5">
+              <div className="text-[13px] text-muted">AI score</div>
+              <div className={cn('mt-1 font-display text-6xl font-bold leading-none tracking-[-0.04em] tabular-nums',
+                (clip.score ?? 0) >= 80 ? 'text-accent' : 'text-ink')}>{clip.score ?? '–'}</div>
+              <p className="mt-3 text-[13px] leading-relaxed text-muted">{clip.why || 'No reason given.'}</p>
+              {clip.scorecard && <div className="mt-4"><Scorecard card={clip.scorecard} /></div>}
+            </div>
+            {!!clip.checks?.length && (
+              <div className="rounded-3xl bg-panel p-5">
+                <div className="mb-2 text-[13px] text-muted">Campaign rules</div>
+                <RuleChecks checks={clip.checks.filter((c) => !c.platform)} />
+              </div>
+            )}
+            <div className="rounded-3xl bg-panel p-5 text-[12px] leading-relaxed text-dim">
+              <span className="text-muted">Shortcuts</span><br />A approve · R reject<br />← → previous / next<br />Ctrl+Z undo
+            </div>
+          </aside>
         </div>
       )}
 
       {/* the original video: slides up over the editor only when you want it */}
       {clip && job && (
-        <div className={cn('absolute inset-x-0 bottom-0 z-30 flex h-[78%] flex-col rounded-t-2xl border border-line bg-panel shadow-[0_-20px_60px_rgba(0,0,0,0.6)] transition-transform duration-300',
-          source ? 'translate-y-0' : 'pointer-events-none translate-y-[105%]')}>
+        <div className={cn('absolute inset-x-0 bottom-0 z-30 flex h-[78%] flex-col rounded-t-3xl border border-line bg-panel shadow-[0_-20px_60px_rgba(0,0,0,0.6)] transition-transform duration-300',
+          source ? 'translate-y-0' : 'pointer-events-none invisible translate-y-[105%]')}>
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5 text-sm">
             <Film size={15} className="text-muted" /> Original video
             <span className="text-xs text-muted">· look around, drag on the timeline for a new clip, or ask for more</span>
