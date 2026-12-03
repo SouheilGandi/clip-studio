@@ -101,7 +101,8 @@ class Publisher:
                 r = social.youtube_upload(tok, file, prep["title"], desc)
             elif acc["platform"] == "instagram":
                 tok = social.instagram_refresh(acc["auth"], lambda a: self.db.update_account_auth(acc["id"], a))
-                r = social.instagram_reel(tok, acc["auth"]["ig_user_id"], file, prep["caption"])
+                r = social.instagram_reel(tok, acc["auth"]["ig_user_id"], file, prep["caption"],
+                                         graph=acc["auth"].get("graph"))
             else:
                 raise social.SocialError(f"{acc['platform']} has no API posting yet")
             self.db.update_post(pid, status="posted", posted_at=time.time(), error=None,

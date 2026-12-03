@@ -34,6 +34,8 @@ class FakeNet:
             if len(self.uploaded) < total:
                 return 308, {"range": f"bytes=0-{len(self.uploaded) - 1}"}, b""
             return ok({"id": "vid123"})
+        if url.endswith(("/me/accounts", "/me/businesses")) and params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
+            return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
         if url.endswith("/me/accounts"):
             assert url.startswith(social.FB_GRAPH)
             return ok({"data": [{"id": "page1"}]})  # a Page without Instagram
@@ -41,6 +43,8 @@ class FakeNet:
             return ok({"data": [{"id": "biz", "instagram_business_accounts": {"data": [
                 {"id": "1789", "username": "clipcircuittv"}, {"id": "2000", "username": "clutchmoments2026"}]}}]})
         if url.endswith("/me"):
+            if params["access_token"] == "IGfb-only-tokenxxxxxxxxxx":
+                return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token - Cannot parse access token"}}).encode()
             if params["access_token"] == "IGbad-tokenxxxxxxxxxxxxxx":
                 return 400, {}, json.dumps({"error": {"message": "Invalid OAuth access token"}}).encode()
             return ok({"user_id": "1789", "username": "clipcircuittv", "account_type": "BUSINESS"})
@@ -189,3 +193,31 @@ def test_system_user_token_connects_every_account(tmp_path, monkeypatch):
         p = client.post("/posts", json={"clip_ids": [cid], "account_ids": [accs["@clipcircuittv"]["id"]], "now": True}).json()[0]
         assert _wait_post(client, p["id"])["status"] == "posted"
         assert any(c[1] == f"{social.FB_GRAPH}/1789/media" for c in net.calls)
+
+
+def test_pasted_token_is_cleaned_and_either_meta_address_works(tmp_path, monkeypatch):
+    """Tokens copied with line breaks / quotes / inside a URL still work, and a token whose
+    prefix points to the wrong Meta address falls back to the other one."""
+    assert social.clean_token(' "IGAAab\ncd ef" ') == "IGAAabcdef"
+    assert social.clean_token("https://x.com/cb#access_token=EAAxy%3Dz&expires_in=0") == "EAAxy=z"
+    assert social.clean_token("Bearer EAAtok") == "EAAtok"
+    net = FakeNet()
+    monkeypatch.setattr(social, "http", net)
+    monkeypatch.setattr(social, "_sleep", lambda s: None)
+    app = api.create_app(home=tmp_path / "home", start_queue=False)
+    db = app.state.db
+    with TestClient(app) as client:
+        ig = client.post("/accounts", json={"platform": "instagram", "name": "ig"}).json()
+        bad = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": "IGbad-tokenxxxxxxxxxxxxxx"})
+        assert bad.status_code == 400
+        r = client.post(f"/accounts/{ig['id']}/instagram-token", json={"token": " IGfb-only-token\nxxxxxxxxxx "}).json()
+        assert r["connected"] and r["connected_count"] == 2
+        acc = next(a for a in db.accounts() if a["id"] == ig["id"])
+        assert acc["auth"]["graph"] == social.FB_GRAPH and acc["auth"]["access_token"] == "IGfb-only-tokenxxxxxxxxxx"
+        jid = db.add_job("x.mp4", {})
+        cid = db.replace_clips(jid, [{"start": 0, "end": 5, "title": "Hook"}])[0]
+        (tmp_path / "c.mp4").write_bytes(b"v")
+        db.update_clip(cid, path=str(tmp_path / "c.mp4"), status="approved", post={"instagram": "cap"})
+        p = client.post("/posts", json={"clip_ids": [cid], "account_ids": [ig["id"]], "now": True}).json()[0]
+        assert _wait_post(client, p["id"])["status"] == "posted"
+        assert any(c[1].startswith(social.FB_GRAPH) and c[1].endswith("/media") for c in net.calls)

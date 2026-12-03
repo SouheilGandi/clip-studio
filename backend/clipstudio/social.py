@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.error
@@ -189,6 +190,21 @@ def graph_for(token: str) -> str:
     return IG_GRAPH if token.strip().upper().startswith("IG") else FB_GRAPH
 
 
+def clean_token(raw: str) -> str:
+    """A token as pasted: drop spaces / line breaks / quotes picked up while copying, and
+    take it out of a pasted URL or "access_token=..." / "Bearer ..." text."""
+    t = (raw or "").strip().strip('"\'')
+    m = re.search(r"access_token=([^&#\s]+)", t)
+    if m:
+        t = urllib.parse.unquote(m.group(1))
+    t = re.sub(r"^(bearer|oauth)\s+", "", t, flags=re.I)
+    return re.sub(r"\s+", "", t).strip('"\'')
+
+
+def _other(graph: str) -> str:
+    return FB_GRAPH if graph == IG_GRAPH else IG_GRAPH
+
+
 def instagram_me(token: str) -> dict:
     """The account an Instagram-login token belongs to."""
     st, _h, body = http("GET", f"{IG_GRAPH}/me", params={"fields": "user_id,username,account_type", "access_token": token})
@@ -200,17 +216,36 @@ def instagram_me(token: str) -> dict:
 
 
 def instagram_accounts(token: str) -> list[dict]:
-    """Every Instagram professional account a token can post to: [{ig_user_id, username}].
-    One Facebook / Unified login token (system user) can cover several accounts."""
-    if graph_for(token) == IG_GRAPH:
-        return [instagram_me(token)]
+    """Every Instagram professional account a token can post to: [{ig_user_id, username, graph}].
+    One Facebook / Unified login token (system user) can cover several accounts. Tries the
+    address the token's prefix points to, then the other one (Meta's prefixes vary)."""
+    first = graph_for(token)
+    try:
+        found = _accounts_on(first, token)
+        if found or first == FB_GRAPH:
+            return found
+    except SocialError as e:
+        err = e
+    else:
+        err = None
+    try:
+        return _accounts_on(_other(first), token)
+    except SocialError:
+        if err:
+            raise err
+        return []
+
+
+def _accounts_on(graph: str, token: str) -> list[dict]:
+    if graph == IG_GRAPH:
+        return [{**instagram_me(token), "graph": IG_GRAPH}]
     found: dict[str, dict] = {}
     errors = []
 
     def add(items) -> None:
         for x in items or []:
             if isinstance(x, dict) and x.get("id"):
-                found.setdefault(str(x["id"]), {"ig_user_id": str(x["id"]), "username": x.get("username") or ""})
+                found.setdefault(str(x["id"]), {"ig_user_id": str(x["id"]), "username": x.get("username") or "", "graph": FB_GRAPH})
 
     ig = "{id,username}"
     # accounts linked to Facebook Pages the token manages
@@ -236,16 +271,22 @@ def instagram_accounts(token: str) -> list[dict]:
 
 def instagram_account(token: str, ig_user_id: str) -> dict:
     """Check that a token can reach one Instagram account (by its id)."""
-    st, _h, body = http("GET", f"{graph_for(token)}/{ig_user_id}", params={"fields": "id,username", "access_token": token})
-    d = _ok(st, body, "Instagram account")
-    return {"ig_user_id": str(d.get("id") or ig_user_id), "username": d.get("username") or ""}
+    first = graph_for(token)
+    for g in (first, _other(first)):
+        st, _h, body = http("GET", f"{g}/{ig_user_id}", params={"fields": "id,username", "access_token": token})
+        if st < 300:
+            d = _json(body)
+            return {"ig_user_id": str(d.get("id") or ig_user_id), "username": d.get("username") or "", "graph": g}
+        if g == first:
+            err = _error_text(st, body)
+    raise SocialError(f"Instagram account: {err}")
 
 
 def instagram_refresh(auth: dict, save: Callable[[dict], None]) -> str:
     """Long-lived tokens last 60 days; refresh about every 20 days so they never run out.
     System user tokens (Facebook / Unified login) never expire: nothing to do."""
     tok = auth.get("access_token", "")
-    if graph_for(tok) != IG_GRAPH:
+    if (auth.get("graph") or graph_for(tok)) != IG_GRAPH:
         return tok
     if time.time() - float(auth.get("refreshed_at") or 0) < 20 * 86400:
         return tok
@@ -261,9 +302,10 @@ def instagram_refresh(auth: dict, save: Callable[[dict], None]) -> str:
 
 def instagram_reel(token: str, ig_user_id: str, file: Path, caption: str,
                    progress: Callable[[float], None] = lambda f: None,
-                   sleep: Callable[[float], None] | None = None, wait_s: float = 600) -> dict:
+                   sleep: Callable[[float], None] | None = None, wait_s: float = 600,
+                   graph: str | None = None) -> dict:
     """Upload a Reel from this computer and publish it. Returns {"id", "url"}."""
-    G = graph_for(token)
+    G = graph or graph_for(token)
     st, _h, body = http("POST", f"{G}/{ig_user_id}/media", form={
         "media_type": "REELS", "upload_type": "resumable", "caption": caption[:2200],
         "share_to_feed": "true", "access_token": token})
