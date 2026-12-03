@@ -218,11 +218,16 @@ class JobQueue:
         job = self.db.job(jid)
         if not job:
             return
-        if job["status"] == "queued" and jid not in self._running:
-            self.db.update_job(jid, status="cancelled", message="cancelled")
-            self._emit_job(jid)
         with self._lock:
-            self._cancel.add(jid)
+            running = jid in self._running
+            if running:
+                self._cancel.add(jid)
+        if running:
+            # the worker stops at its next check (within a second) and marks it cancelled
+            self._set(jid, message="cancelling…")
+        elif job["status"] == "queued" or job["status"] in ACTIVE:
+            # waiting in line, or left "in progress" with nothing working on it: cancel right away
+            self._set(jid, status="cancelled", message="cancelled")
 
     def retry(self, jid: int) -> None:
         job = self.db.job(jid)
@@ -711,6 +716,8 @@ class JobQueue:
                 return
             self._running.add(jid)
         try:
+            if (self.db.job(jid) or {}).get("status") != "queued":
+                return  # cancelled while it was being picked up
             self._run(jid)
         except engine.Cancelled:
             self._set(jid, status="cancelled", message="cancelled")

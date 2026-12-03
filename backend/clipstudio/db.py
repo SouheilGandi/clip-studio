@@ -89,6 +89,9 @@ MIGRATIONS = [
     ("clips", "exported_at", "REAL"),
     ("clips", "needs_render", "INTEGER DEFAULT 0"),  # edited since the last render (rendered on export)
     ("campaigns", "posting", "TEXT"),  # JSON: {account_ids: [...], slots: ["14:00", ...] or []}
+    ("accounts", "auth", "TEXT"),      # JSON: API tokens (official API posting), never sent to the app
+    ("accounts", "remote", "TEXT"),    # JSON: what the platform says: channel / username
+    ("posts", "error", "TEXT"),        # why an automatic post failed
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
@@ -98,7 +101,7 @@ CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score
                "layout", "overlays", "post", "exported_at", "needs_render"}
 JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path", "posting"}
-POST_FIELDS = {"status", "due_at", "posted_at", "url", "account_id", "account_name"}
+POST_FIELDS = {"status", "due_at", "posted_at", "url", "account_id", "account_name", "error"}
 
 
 class DB:
@@ -345,6 +348,27 @@ class DB:
             self.conn.commit()
             return int(cur.lastrowid)
 
+    def set_account_auth(self, aid: int, auth: dict | None, remote: dict | None = None) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE accounts SET auth = ?, remote = ? WHERE id = ?",
+                              (json.dumps(auth) if auth else None, json.dumps(remote) if remote else None, aid))
+            self.conn.commit()
+
+    def update_account_auth(self, aid: int, auth: dict) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE accounts SET auth = ? WHERE id = ?", (json.dumps(auth), aid))
+            self.conn.commit()
+
+    @staticmethod
+    def _account(r) -> dict:
+        d = dict(r)
+        for k in ("auth", "remote"):
+            try:
+                d[k] = json.loads(d.get(k) or "null")
+            except (TypeError, ValueError):
+                d[k] = None
+        return d
+
     def rename_account(self, aid: int, name: str) -> None:
         with self._lock:
             self.conn.execute("UPDATE accounts SET name = ? WHERE id = ?", (name, aid))
@@ -354,11 +378,11 @@ class DB:
     def account(self, aid: int) -> dict | None:
         with self._lock:
             r = self.conn.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
-        return dict(r) if r else None
+        return self._account(r) if r else None
 
     def accounts(self) -> list[dict]:
         with self._lock:
-            return [dict(r) for r in self.conn.execute("SELECT * FROM accounts ORDER BY platform, id").fetchall()]
+            return [self._account(r) for r in self.conn.execute("SELECT * FROM accounts ORDER BY platform, id").fetchall()]
 
     def delete_account(self, aid: int) -> None:
         """Scheduled posts of the account go; posted ones (and their links) stay."""

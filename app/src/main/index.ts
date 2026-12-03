@@ -113,6 +113,34 @@ async function checkDue(): Promise<void> {
   }
 }
 
+// automatic (API) posts that finished: tell you, even with the window closed
+let updatesSince = Date.now() / 1000
+interface DonePost extends DuePost { status: 'posted' | 'failed'; url: string | null; error: string | null; updated_at: number }
+
+async function checkUpdates(): Promise<void> {
+  let done: DonePost[] = []
+  try {
+    const r = await fetch(`${await backendUrl()}/posts/updates?since=${updatesSince}`, { signal: AbortSignal.timeout(5000) })
+    if (!r.ok) return
+    done = await r.json()
+  } catch {
+    return
+  }
+  for (const p of done) {
+    updatesSince = Math.max(updatesSince, p.updated_at)
+    if (!Notification.isSupported()) continue
+    const where = PLATFORM[p.platform] ?? p.platform
+    const n = new Notification(p.status === 'posted'
+      ? { title: `Posted on ${where}`, body: `${p.clip_title || 'Clip'} → ${p.account_name ?? ''}${p.url ? '. Click to open it.' : ''}`, icon: icon() }
+      : { title: `${where} post failed`, body: `${p.clip_title || 'Clip'}: ${p.error ?? 'unknown error'}. Open Posts to retry.`, icon: icon() })
+    n.on('click', () => {
+      if (p.status === 'posted' && p.url) shell.openExternal(p.url)
+      else { showWindow(); win?.webContents.send('nav', 'posts') }
+    })
+    n.show()
+  }
+}
+
 function updateTray(): void {
   if (!tray) return
   tray.setToolTip(dueCount ? `Clip Studio: ${dueCount} post${dueCount === 1 ? '' : 's'} due` : 'Clip Studio')
@@ -175,6 +203,7 @@ if (!app.requestSingleInstanceLock()) {
     updateTray()
     setTimeout(checkDue, 8000)
     setInterval(checkDue, 60_000)
+    setInterval(checkUpdates, 15_000)
     app.on('activate', showWindow)
   })
 }

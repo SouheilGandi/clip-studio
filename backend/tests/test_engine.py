@@ -37,3 +37,43 @@ def test_render_clip_cancel(tmp_path, sample_video):
     with pytest.raises(engine.Cancelled):
         engine.render_clip(sample_video, FAKE_SEGS, 0, 10, "", tmp_path / "c.mp4",
                            engine.RenderOptions(mode="face", preset="ultrafast"), cancel=lambda: True)
+
+
+def test_download_cancel_while_silent(tmp_path, monkeypatch):
+    """Cancel stops a download even when yt-dlp prints nothing (format lookup, stalled link)."""
+    import os
+    import threading
+    import time as _t
+    fake = tmp_path / "fakepkgs" / "yt_dlp"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("")
+    (fake / "__main__.py").write_text("import time\ntime.sleep(60)\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepkgs") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    flag = threading.Event()
+    threading.Timer(1.0, flag.set).start()
+    t0 = _t.time()
+    with pytest.raises(engine.Cancelled):
+        engine.download("https://example.com/v", tmp_path / "dl", cancel=flag.is_set)
+    assert _t.time() - t0 < 5
+
+
+def test_kill_all_stops_running_downloads(tmp_path, monkeypatch):
+    """Quitting the app stops downloads still running (they used to go on in the background)."""
+    import os
+    import threading
+    import time as _t
+    fake = tmp_path / "fakepkgs" / "yt_dlp"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("")
+    (fake / "__main__.py").write_text("import time\ntime.sleep(60)\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepkgs") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    err = []
+    t = threading.Thread(target=lambda: err.append(pytest.raises(RuntimeError, engine.download,
+                                                                  "https://example.com/v", tmp_path / "dl")))
+    t0 = _t.time()
+    t.start()
+    _t.sleep(1.5)
+    assert engine._live
+    engine.kill_all()
+    t.join(10)
+    assert not t.is_alive() and _t.time() - t0 < 8 and not engine._live

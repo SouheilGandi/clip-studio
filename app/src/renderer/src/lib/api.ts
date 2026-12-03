@@ -62,15 +62,23 @@ export const PLATFORMS: { id: Platform; label: string }[] = [
   { id: 'instagram', label: 'Instagram Reels' },
   { id: 'youtube', label: 'YouTube Shorts' }
 ]
-export interface Account { id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number }
+export interface Account {
+  id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number
+  /** posts through the platform's official API by itself */
+  connected: boolean; mode: 'api' | 'window'; api_available: boolean
+  remote: { channel_title?: string; username?: string } | null
+}
 export interface Post {
   id: number
   clip_id: number
   account_id: number | null
   account_name: string | null
   platform: Platform
-  status: 'scheduled' | 'posted' | 'skipped'
+  status: 'scheduled' | 'posting' | 'posted' | 'failed' | 'skipped'
   due_at: number
+  error: string | null
+  /** goes out by itself through the API (no posting window) */
+  auto: boolean
   posted_at: number | null
   url: string | null
   clip_title: string | null
@@ -228,6 +236,8 @@ export interface Settings {
   export_dir: string
   cleanup_days: number
   post_slots: string[]
+  youtube_client_id: string
+  youtube_client_secret: string
   render: RenderOptions
 }
 
@@ -336,6 +346,12 @@ export class Api {
   editPost = (id: number, patch: { status?: Post['status']; url?: string; due_at?: number }) =>
     this.req<Post>(`/posts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
   deletePost = (id: number) => this.req(`/posts/${id}`, { method: 'DELETE' })
+  /** post now through the API (also retries a failed post) */
+  publishPost = (id: number) => this.req<Post>(`/posts/${id}/publish`, { method: 'POST' })
+  youtubeConnectUrl = (accountId: number) => this.req<{ url: string }>(`/oauth/youtube/start?account_id=${accountId}`)
+  instagramToken = (accountId: number, token: string) =>
+    this.req<Account>(`/accounts/${accountId}/instagram-token`, { method: 'POST', body: JSON.stringify({ token }) })
+  disconnectAccount = (accountId: number) => this.req<Account>(`/accounts/${accountId}/disconnect`, { method: 'POST' })
   pickMore = (jobId: number, count: number) =>
     this.req(`/jobs/${jobId}/pick-more`, { method: 'POST', body: JSON.stringify({ count }) })
 }
