@@ -44,6 +44,13 @@ DEFAULT_STYLE: dict = {
     # clean-up cuts (made on export, skipped in the live preview)
     "cut_silence": False,       # cut pauses longer than SILENCE_GAP
     "cut_fillers": False,       # cut um / uh / euh...
+    # motion & sound (motion.py), made on export, played live in the preview
+    "motion": "off",            # zoom punches on the big moments: off | subtle | strong
+    "sfx": "whoosh",            # sound on each zoom punch: off | whoosh | impact | pop
+    "sfx_volume": 60,           # 0-100
+    "music": "",                # background music: "" none | "random" | a file in <home>/music
+    "music_volume": 25,         # 0-100
+    "music_duck": True,         # music gets quieter while someone talks
 }
 
 SILENCE_GAP = 0.6   # a pause longer than this is cut
@@ -95,7 +102,8 @@ def clean_style(d: dict | None) -> dict:
             elif isinstance(base, int):
                 lo, hi = {"size": (20, 220), "title_size": (20, 200), "outline": (0, 30), "shadow": (0, 20),
                           "words": (1, 8), "position": (5, 95), "title_position": (2, 60),
-                          "progress_height": (4, 40)}.get(k, (0, 999))
+                          "progress_height": (4, 40), "sfx_volume": (0, 100),
+                          "music_volume": (0, 100)}.get(k, (0, 999))
                 out[k] = max(lo, min(hi, int(round(float(v)))))
             elif isinstance(base, float):
                 out[k] = max(0.0, min(30.0, float(v)))
@@ -106,6 +114,12 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = v if v in ("color", "none") else "color"
             elif k == "progress":
                 out[k] = v if v in ("none", "top", "bottom") else "none"
+            elif k == "motion":
+                out[k] = v if v in ("off", "subtle", "strong") else "off"
+            elif k == "sfx":
+                out[k] = v if v in ("off", "whoosh", "impact", "pop") else "off"
+            elif k == "music":
+                out[k] = Path(str(v)).name[:200] if v else ""
             elif k == "animation":
                 out[k] = v if v in ("pop", "none") else "none"
             elif k == "preset":

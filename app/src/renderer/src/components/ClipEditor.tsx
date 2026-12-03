@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ImagePlus, Loader2, Pause, Play, RotateCcw, ScanFace, Trash2 } from 'lucide-react'
-import { Api, CamBox, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, FontInfo, Framing, LayoutMode, Overlay, ShotMode, StylePreset } from '@/lib/api'
+import { Check as Check2, FolderOpen, ImagePlus, Loader2, Music, Pause, Play, Plus, RotateCcw, ScanFace, Trash2, X } from 'lucide-react'
+import { Api, CamBox, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, FontInfo, Framing, LayoutMode, MotionMode, Overlay, SfxName, ShotMode, StylePreset } from '@/lib/api'
 import { facesAt, fillWindow, fitGeometry, FIT_ZOOM, gameWindow, OUT_H, OUT_W, Spec, specAt, Src, Win } from '@/lib/framing'
 import { cn, fmtTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -179,7 +179,7 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
  * the webcam and the bottom the gameplay. With pickFace: click a face to follow that person.
  */
 export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion }: {
   api: Api; jobId: number; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -189,6 +189,8 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   onLayout?: (l: ClipLayout) => void
   pickFace?: boolean
   onTime?: (t: number) => void
+  /** zoom punches, sound effects and music, played live */
+  motion?: MotionPreview
 }) {
   const cutsRef = useRef(cuts)
   cutsRef.current = cuts
@@ -208,6 +210,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const onTimeRef = useRef(onTime)
   onTimeRef.current = onTime
   const lastTime = useRef(0)
+  useMotionSound(api, video, motion, s0, s1, cuts, look.words ?? [])
 
   // keep the video inside the clip range
   useEffect(() => {
@@ -418,6 +421,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
         <video ref={video} src={api.sourceUrl(jobId)} className="hidden" preload="auto" muted={false}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
+          style={motion && motion.mode !== 'off' ? { transform: `scale(${zoomAt(motion.mode, motion.punches, t)})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` } : undefined}
           className={cn('absolute inset-0 h-full w-full', pickFace ? 'cursor-crosshair' : onLayout ? 'cursor-grab active:cursor-grabbing' : '')} />
         {line && (
           <div className="pointer-events-none absolute flex -translate-y-1/2 justify-center text-center" style={{ top: capStyle.top, left: capStyle.left, right: capStyle.right }}>
@@ -1081,6 +1085,229 @@ export function ImagesPanel({ api, overlays, onChange, selected, onSelect, clipL
         </div>
       ))}
       {!overlays.length && <p className="text-xs text-muted">No images on this clip yet. The campaign logo is added automatically.</p>}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ motion & sound
+/** Same numbers as the backend (motion.py), so the preview zooms and sounds like the export. */
+export const MOTION = {
+  zoom: {
+    subtle: { amount: 0.08, hold: 0.9, in: 0.12, out: 0.3 },
+    strong: { amount: 0.16, hold: 1.1, in: 0.05, out: 0.25 }
+  } as Record<string, { amount: number; hold: number; in: number; out: number }>,
+  sfxLead: { whoosh: 0.27, impact: 0, pop: 0 } as Record<string, number>,
+  duck: 0.35, musicGain: 0.6, sfxGain: 0.8, zoomY: 0.45
+}
+
+/** How far the picture is zoomed in at source time t (1 = not zoomed). */
+export function zoomAt(mode: MotionMode, punches: number[], t: number) {
+  const z = MOTION.zoom[mode]
+  if (!z) return 1
+  let env = 0
+  for (const p of punches) {
+    const b = p + z.in + z.hold + z.out
+    env += Math.max(0, Math.min(1, (t - p) / z.in, (b - t) / z.out))
+  }
+  return 1 + z.amount * env
+}
+
+/** The music file a style's choice means for this clip (same pick as the backend). */
+export function pickMusic(choice: string, files: string[], clipId: number) {
+  if (!choice || !files.length) return null
+  if (choice === 'random') return files[Math.abs(clipId) % files.length]
+  return files.includes(choice) ? choice : null
+}
+
+export interface MotionPreview {
+  mode: MotionMode; punches: number[]
+  sfx: SfxName; sfxVolume: number
+  music: string | null; musicVolume: number; duck: boolean
+}
+
+/** Plays the sound effects and the music along with the preview video. */
+function useMotionSound(api: Api, video: React.RefObject<HTMLVideoElement | null>, m: MotionPreview | undefined,
+  s0: number, s1: number, cuts: [number, number][], words: { s: number; e: number }[]) {
+  const music = useRef<HTMLAudioElement | null>(null)
+  const live = useRef({ m, cuts, words })
+  live.current = { m, cuts, words }
+  const musicSrc = m?.music ? api.musicUrl(m.music) : null
+  useEffect(() => {
+    if (!musicSrc) { music.current = null; return }
+    const a = new Audio(musicSrc)
+    a.loop = true; a.volume = 0
+    music.current = a
+    return () => { a.pause(); a.src = '' }
+  }, [musicSrc])
+  const fx = useMemo(() => (m && m.sfx !== 'off' ? new Audio(api.sfxUrl(m.sfx)) : null), [api, m?.sfx]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let raf = 0, last = -1, gain = 1, prevNow = performance.now()
+    const tick = () => {
+      const v = video.current
+      const { m: mm, cuts: cc, words: ww } = live.current
+      const now = performance.now(), dt = (now - prevNow) / 1000
+      prevNow = now
+      if (v && mm) {
+        const t = v.currentTime
+        const playing = !v.paused
+        // a sound effect for each punch the playhead just passed (not on a jump)
+        if (playing && fx && mm.sfx !== 'off' && mm.mode !== 'off' && last >= 0 && t > last && t - last < 0.5) {
+          const lead = MOTION.sfxLead[mm.sfx] ?? 0
+          for (const p of mm.punches) {
+            if (last < p - lead && p - lead <= t) {
+              const a = fx.cloneNode() as HTMLAudioElement
+              a.volume = Math.min(1, (mm.sfxVolume / 100) * MOTION.sfxGain)
+              a.play().catch(() => {})
+            }
+          }
+        }
+        last = t
+        const a = music.current
+        if (a) {
+          if (!playing) { if (!a.paused) a.pause() } else {
+            // where the export's music is at this moment: clip time without the cut parts
+            const out = t - s0 - cc.reduce((n, [x, y]) => n + (y <= t ? y - x : 0), 0)
+            const want = a.duration ? out % a.duration : out
+            if (Math.abs(a.currentTime - want) > 0.35) a.currentTime = want
+            if (a.paused) a.play().catch(() => {})
+            const talking = mm.duck && ww.some((w) => t >= w.s - 0.2 && t <= w.e + 0.2)
+            const target = talking ? MOTION.duck : 1
+            gain += (target - gain) * (1 - Math.exp(-dt / (target < gain ? 0.08 : 0.4)))
+            const fade = Math.min(1, out / 0.4, Math.max(0, (s1 - t) / 1.0))
+            a.volume = Math.max(0, Math.min(1, (mm.musicVolume / 100) * MOTION.musicGain * gain * fade))
+          }
+        }
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => { cancelAnimationFrame(raf); music.current?.pause() }
+  }, [video, fx, s0, s1])
+}
+
+const ZOOM_LABEL: Record<MotionMode, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }
+const SFX_LABEL: Record<SfxName, string> = { off: 'None', whoosh: 'Whoosh', impact: 'Impact', pop: 'Pop' }
+
+function Choice<T extends string>({ value, options, labels, onChange, disabled }: {
+  value: T; options: readonly T[]; labels: Record<T, string>; onChange: (v: T) => void; disabled?: boolean
+}) {
+  return (
+    <div className="flex gap-1.5">
+      {options.map((o) => (
+        <button key={o} disabled={disabled} onClick={() => onChange(o)}
+          className={cn('flex-1 rounded-md border px-2 py-1.5 text-xs cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+            value === o ? 'border-accent bg-accent/15 text-ink' : 'border-line text-muted hover:text-ink')}>
+          {labels[o]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function MotionPanel({ api, style, onChange, punches, auto, onPunches, at, start, musicFiles, onMusicFiles,
+  musicFile, onApplyAll, applying }: {
+  api: Api; style: CaptionStyle; onChange: (s: CaptionStyle) => void
+  punches: number[]; auto: boolean; onPunches: (p: number[] | null) => void
+  at: number; start: number
+  musicFiles: { folder: string; files: string[] }; onMusicFiles: () => void; musicFile: string | null
+  onApplyAll: () => void; applying: boolean
+}) {
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const set = <K extends keyof CaptionStyle>(k: K, v: CaptionStyle[K]) => onChange({ ...style, [k]: v, preset: style.preset })
+  const mode = style.motion ?? 'off'
+  const sfx = style.sfx ?? 'whoosh'
+  const hear = (url: string, vol: number) => { const a = new Audio(url); a.volume = Math.min(1, vol); a.play().catch(() => {}) }
+
+  async function addMusic(paths: string[]) {
+    setErr(null); setBusy(true)
+    try {
+      let last = ''
+      for (const p of paths) last = (await api.addMusic(p)).file
+      onMusicFiles()
+      if (last && !style.music) set('music', paths.length > 1 ? 'random' : last)
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="space-y-4"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        const paths = Array.from(e.dataTransfer.files).filter((f) => /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name)).map((f) => window.desktop.pathForFile(f))
+        if (paths.length) addMusic(paths)
+      }}>
+      <div className="space-y-3 rounded-lg border border-line p-3">
+        <div className="text-xs font-semibold">Zoom punches</div>
+        <p className="text-xs text-muted">Quick zoom-ins on the big moments (shouts, laughs, punchlines). Captions and images stay put.</p>
+        <Choice value={mode} options={['off', 'subtle', 'strong'] as const} labels={ZOOM_LABEL} onChange={(v) => set('motion', v)} />
+        {mode !== 'off' && (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {punches.map((p) => (
+                <span key={p} className="inline-flex items-center gap-1 rounded-full border border-line bg-panel-2 px-2 py-0.5 text-[11px] tabular-nums">
+                  {Math.max(0, p - start).toFixed(1)}s
+                  <button title="Remove this zoom" className="cursor-pointer text-muted hover:text-bad"
+                    onClick={() => onPunches(punches.filter((x) => x !== p))}><X size={11} /></button>
+                </span>
+              ))}
+              {!punches.length && <span className="text-xs text-muted">No zooms in this clip yet.</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => onPunches([...punches.filter((p) => Math.abs(p - at) > 0.3), Math.round(at * 100) / 100].sort((a, b) => a - b))}>
+                <Plus size={13} /> Add a zoom at {Math.max(0, at - start).toFixed(1)}s
+              </Button>
+              {!auto && <Button size="sm" variant="ghost" onClick={() => onPunches(null)}><RotateCcw size={13} /> Back to automatic</Button>}
+              <span className="text-[11px] text-muted">{auto ? 'Picked automatically' : 'Set by hand'}</span>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="space-y-3 rounded-lg border border-line p-3">
+        <div className="text-xs font-semibold">Sound on each zoom</div>
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1"><Choice value={sfx} options={['off', 'whoosh', 'impact', 'pop'] as const} labels={SFX_LABEL}
+            onChange={(v) => { set('sfx', v); if (v !== 'off') hear(api.sfxUrl(v), (style.sfx_volume / 100) * MOTION.sfxGain) }} disabled={mode === 'off'} /></div>
+        </div>
+        {mode === 'off' && <p className="text-xs text-muted">Turn on zoom punches to add a sound to each one.</p>}
+        {mode !== 'off' && sfx !== 'off' && (
+          <Slider label="Volume" value={style.sfx_volume ?? 60} min={0} max={100} suffix="%" onChange={(v) => set('sfx_volume', v)} />
+        )}
+      </div>
+
+      <div className="space-y-3 rounded-lg border border-line p-3">
+        <div className="flex items-center gap-2 text-xs font-semibold"><Music size={13} /> Background music</div>
+        <Select value={style.music ?? ''} onChange={(e) => set('music', e.target.value)} className="h-8 text-xs">
+          <option value="">No music</option>
+          <option value="random" disabled={!musicFiles.files.length}>A different track per clip (from my music)</option>
+          {musicFiles.files.map((f) => <option key={f} value={f}>{f}</option>)}
+        </Select>
+        {style.music === 'random' && musicFile && <p className="text-[11px] text-muted">This clip gets: {musicFile}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={busy} onClick={async () => { const p = await window.desktop.pickFiles('audio'); if (p.length) addMusic(p) }}>
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Add music
+          </Button>
+          {musicFiles.folder && <Button size="sm" variant="ghost" onClick={() => window.desktop.openPath(musicFiles.folder)}><FolderOpen size={13} /> Open music folder</Button>}
+          {musicFile && <Button size="sm" variant="ghost" onClick={() => hear(api.musicUrl(musicFile), (style.music_volume / 100) * MOTION.musicGain)}><Play size={13} /> Listen</Button>}
+        </div>
+        {err && <p className="text-xs text-bad">{err}</p>}
+        {style.music ? (
+          <div className="space-y-2">
+            <Slider label="Volume" value={style.music_volume ?? 25} min={0} max={100} suffix="%" onChange={(v) => set('music_volume', v)} />
+            <Check label="Quieter while someone talks" checked={style.music_duck !== false} onChange={(v) => set('music_duck', v)} />
+          </div>
+        ) : (
+          <p className="text-xs text-muted">
+            {musicFiles.files.length ? 'Pick a track, or one per clip.' : 'Add MP3s you are allowed to use (drop them here), for example from the YouTube Audio Library or Pixabay Music, both free.'}
+            {' '}Some campaigns only accept the original audio, so check the rules.
+          </p>
+        )}
+      </div>
+
+      <Button size="sm" variant="ghost" disabled={applying} onClick={onApplyAll}>
+        {applying ? <Loader2 size={13} className="animate-spin" /> : <Check2 size={13} />} Use this style, motion and sound for all clips in the campaign
+      </Button>
     </div>
   )
 }

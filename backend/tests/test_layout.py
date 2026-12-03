@@ -173,9 +173,13 @@ def test_upscale_before_after_preview(tmp_path, sample_video, monkeypatch):
     monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
                         '[{"start": 1, "end": 5, "title": "", "score": 50}]')
     # a stand-in for Real-ESRGAN: doubles the picture with ffmpeg (-i in -o out ...)
-    fake = tmp_path / "fake-esrgan"
-    fake.write_text('#!/bin/sh\nffmpeg -y -loglevel error -i "$2" -vf scale=iw*2:ih*2 "$4"\n')
-    os.chmod(fake, 0o755)
+    if os.name == "nt":  # Windows runs a .bat, not a shell script
+        fake = tmp_path / "fake-esrgan.bat"
+        fake.write_text('@ffmpeg -y -loglevel error -i "%~2" -vf scale=iw*2:ih*2 "%~4"\r\n')
+    else:
+        fake = tmp_path / "fake-esrgan"
+        fake.write_text('#!/bin/sh\nffmpeg -y -loglevel error -i "$2" -vf scale=iw*2:ih*2 "$4"\n')
+        os.chmod(fake, 0o755)
     app = api.create_app(home=tmp_path / "home")
     with TestClient(app) as client:
         client.put("/settings", json={"work_dir": str(tmp_path / "work"),

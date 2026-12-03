@@ -170,12 +170,13 @@ const FILTERS: Record<string, Electron.FileFilter[]> = {
   video: [{ name: 'Videos', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', 'flv', 'ts'] }],
   python: [{ name: 'Python', extensions: ['exe', '*'] }],
   pdf: [{ name: 'PDF', extensions: ['pdf'] }],
-  image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+  image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  audio: [{ name: 'Music', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }]
 }
 
-ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder' | 'pdf' | 'image') => {
+ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio') => {
   const r = await dialog.showOpenDialog(win!, {
-    properties: kind === 'folder' ? ['openDirectory'] : kind === 'video' ? ['openFile', 'multiSelections'] : ['openFile'],
+    properties: kind === 'folder' ? ['openDirectory'] : kind === 'video' || kind === 'audio' ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: FILTERS[kind] ?? []
   })
   return r.canceled ? [] : r.filePaths
