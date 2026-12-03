@@ -391,6 +391,10 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const showTitle = look.show_title && title && t - s0 < style.title_duration
   const logo = look.logo && campaignId != null ? look.logo : null
 
+  // captions on the seam in two-panel layouts, like the export
+  const specNow0 = specAt(layout, framing, t)
+  const capPos = layout.seam !== false && specNow0.mode === 'split' ? layout.split * 100
+    : layout.seam !== false && specNow0.mode === 'duo' ? 50 : style.position
   const capStyle: React.CSSProperties = {
     fontFamily: `"${style.font}", sans-serif`,
     fontSize: style.size * k,
@@ -403,7 +407,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
     padding: style.box ? `${style.outline * k}px ${style.outline * 1.4 * k}px` : undefined,
     borderRadius: style.box ? 6 * k : undefined,
     lineHeight: 1.15,
-    top: (style.position / 100) * height,
+    top: (capPos / 100) * height,
     left: 60 * k,
     right: 60 * k
   }
@@ -678,6 +682,17 @@ function CamPicker({ api, jobId, at, cam, onChange }: {
   api: Api; jobId: number; at: number; cam: CamBox; onChange: (c: CamBox) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
+  // one video element for good: changing its src while the clip plays reloaded it several
+  // times a second (black flashes, the panel jumping). Seek it instead, at most every second.
+  const vid = useRef<HTMLVideoElement>(null)
+  const [ratio, setRatio] = useState(16 / 9)
+  const shown = useRef(-10)
+  useEffect(() => {
+    const v = vid.current
+    if (!v || Math.abs(at - shown.current) < 1) return
+    shown.current = at
+    if (v.readyState >= 1) v.currentTime = at
+  }, [at])
   const drag = (e: React.PointerEvent, mode: 'move' | 'size') => {
     e.preventDefault(); e.stopPropagation()
     const r = box.current!.getBoundingClientRect()
@@ -692,8 +707,13 @@ function CamPicker({ api, jobId, at, cam, onChange }: {
     window.addEventListener('pointerup', up)
   }
   return (
-    <div ref={box} className="relative overflow-hidden rounded-lg border border-line bg-black">
-      <video src={`${api.sourceUrl(jobId)}#t=${at.toFixed(2)}`} muted preload="auto" className="block w-full" />
+    <div ref={box} className="relative overflow-hidden rounded-lg border border-line bg-black" style={{ aspectRatio: ratio }}>
+      <video ref={vid} src={api.sourceUrl(jobId)} muted preload="auto" className="block h-full w-full"
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget
+          if (v.videoWidth && v.videoHeight) setRatio(v.videoWidth / v.videoHeight)
+          v.currentTime = shown.current = at
+        }} />
       <div className="absolute inset-0 bg-black/40" style={{ clipPath: `polygon(0 0,100% 0,100% 100%,0 100%,0 ${cam.y * 100}%,${cam.x * 100}% ${cam.y * 100}%,${cam.x * 100}% ${(cam.y + cam.h) * 100}%,${(cam.x + cam.w) * 100}% ${(cam.y + cam.h) * 100}%,${(cam.x + cam.w) * 100}% ${cam.y * 100}%,0 ${cam.y * 100}%)` }} />
       <div className="absolute cursor-move border-2 border-accent"
         style={{ left: `${cam.x * 100}%`, top: `${cam.y * 100}%`, width: `${cam.w * 100}%`, height: `${cam.h * 100}%` }}
@@ -894,10 +914,14 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange,
       )}
 
       {sourceHeight > 0 && sourceHeight < 1100 && (
-        <div className="rounded-lg border border-line p-3 text-xs space-y-1">
-          <Check label="AI upscale (sharper, slow: a minute or more per clip on export)" checked={!!layout.upscale} onChange={(v) => onChange({ ...layout, upscale: v })} />
-          <p className="text-[11px] text-muted">This video is only {sourceHeight}p, so a 9:16 crop is stretched a lot. AI upscale (Real-ESRGAN, free) doubles its resolution on your GPU first. It is downloaded once (~45 MB) the first time. Experimental: compare before using it everywhere.</p>
-        </div>
+        <UpscaleBox api={api} clipId={clipId} at={at} on={!!layout.upscale} sourceHeight={sourceHeight}
+          win={(() => {
+            if (!framing) return [0, 0, 1, 1] as [number, number, number, number]
+            const src = { W: framing.W, H: framing.H, bars: framing.bars }
+            if (['face', 'center', 'action', 'pip'].includes(spec.mode)) return fillWindow(src, spec, framing, at)
+            return [framing.bars.x, framing.bars.y, framing.bars.w, framing.bars.h] as [number, number, number, number]
+          })()}
+          onChange={(v) => onChange({ ...layout, upscale: v })} />
       )}
 
       <div className="border-t border-line pt-3">
@@ -906,6 +930,54 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange,
           {applying ? <Loader2 size={13} className="animate-spin" /> : null} Use this layout for every clip in the campaign
         </Button>
       </div>
+    </div>
+  )
+}
+
+/** AI upscale switch, with a before / after of the current moment so the effect can be seen
+ *  (the live preview always shows the normal video; the upscale happens on export). */
+function UpscaleBox({ api, clipId, at, on, sourceHeight, win, onChange }: {
+  api: Api; clipId: number; at: number; on: boolean; sourceHeight: number; win: Win; onChange: (v: boolean) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [pics, setPics] = useState<{ v: number } | null>(null)
+  async function compare() {
+    setBusy(true); setErr(null)
+    try {
+      const r = await api.upscalePreview(clipId, at, win)
+      setPics({ v: r.v })
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="rounded-lg border border-line p-3 text-xs space-y-2">
+      <Check label="AI upscale on export (sharper, slow: a minute or more per clip)" checked={on} onChange={onChange} />
+      <p className="text-[11px] text-muted">
+        This video is only {sourceHeight}p, so the crop gets stretched. AI upscale (Real-ESRGAN, free) doubles its
+        resolution on your GPU when the clip is exported. The preview above always shows the normal video, so use the
+        comparison to see the difference.
+      </p>
+      <Button size="sm" disabled={busy} onClick={compare}>
+        {busy ? <Loader2 size={13} className="animate-spin" /> : <ScanFace size={13} />} {busy ? 'Upscaling this moment…' : 'Compare before / after'}
+      </Button>
+      {busy && <p className="text-[11px] text-muted">The first time downloads Real-ESRGAN (~45 MB), then takes a few seconds.</p>}
+      {err && <p className="text-bad">{err}</p>}
+      {pics && (
+        <div className="grid grid-cols-2 gap-2">
+          {(['before', 'after'] as const).map((n) => (
+            <a key={n} href={api.upscalePreviewUrl(clipId, `${n}.png`, pics.v)} target="_blank" rel="noreferrer" className="block">
+              <div className="mb-1 text-[11px] text-muted">{n === 'before' ? 'Now' : 'With AI upscale'}</div>
+              <img src={api.upscalePreviewUrl(clipId, `${n}.png`, pics.v)} alt={n}
+                className="w-full rounded border border-line bg-black object-contain" style={{ imageRendering: 'auto', aspectRatio: `${win[2] * 16} / ${win[3] * 9}` }} />
+            </a>
+          ))}
+          <p className="col-span-2 text-[11px] text-muted">Both shown at the same size. Click one to open it full size.</p>
+        </div>
+      )}
     </div>
   )
 }

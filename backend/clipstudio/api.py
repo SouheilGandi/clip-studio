@@ -51,6 +51,11 @@ class ClipEdit(BaseModel):
     render: bool = False             # rebuild the video now (default: on export)
 
 
+class UpscalePreview(BaseModel):
+    t: float                         # source seconds
+    win: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])  # x, y, w, h fractions
+
+
 class FramingRequest(BaseModel):
     subject: dict | None = None      # {t, x, y}: the person to follow, None = whoever talks
 
@@ -409,6 +414,15 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.post("/clips/{cid}/apply-layout")
     def apply_layout(cid: int):
         return {"updated": _guard(queue.apply_layout_everywhere, cid)}
+
+    @app.post("/clips/{cid}/upscale-preview")
+    def upscale_preview(cid: int, body: UpscalePreview):
+        """Before / after AI upscale of one frame (downloads Real-ESRGAN the first time)."""
+        return _guard(queue.upscale_preview, cid, body.t, body.win)
+
+    @app.get("/clips/{cid}/upscale-preview/{name}")
+    def upscale_preview_file(cid: int, name: str):
+        return FileResponse(_guard(queue.upscale_preview_file, cid, name), media_type="image/png")
 
     @app.post("/clips/{cid}/framing")
     def clip_framing(cid: int, body: FramingRequest):

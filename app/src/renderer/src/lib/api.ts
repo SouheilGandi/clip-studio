@@ -306,6 +306,9 @@ export class Api {
     this.req<{ cam: CamBox | null; split: number; source: 'saved' | 'auto' | 'none' | 'moved' | 'fullcam' | 'clip' }>(`/clips/${clipId}/detect-cam`, { method: 'POST' })
   framing = (clipId: number, subject: Subject | null = null) =>
     this.req<Framing>(`/clips/${clipId}/framing`, { method: 'POST', body: JSON.stringify({ subject }) })
+  upscalePreview = (clipId: number, t: number, win: [number, number, number, number]) =>
+    this.req<{ before: string; after: string; v: number }>(`/clips/${clipId}/upscale-preview`, { method: 'POST', body: JSON.stringify({ t, win }) })
+  upscalePreviewUrl = (clipId: number, name: string, v: number) => `${this.base}/clips/${clipId}/upscale-preview/${name}?v=${v}`
   applyLayout = (clipId: number) => this.req<{ updated: number }>(`/clips/${clipId}/apply-layout`, { method: 'POST' })
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
   addAssetData = (pngDataUrl: string) =>
