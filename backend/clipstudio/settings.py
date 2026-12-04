@@ -85,9 +85,13 @@ def defaults() -> dict:
         "ai_order": ["claude", "gemini"],
         "claude_path": "",           # empty = find `claude` on PATH
         "claude_model": "",          # empty = Claude Code default
+        "claude_effort": "low",      # thinking effort for small asks (titles, post texts, rules)
         "picker": "smart",           # smart (signals + two passes + scorecard + critic) | classic (one prompt)
         "claude_scan_model": "sonnet",  # fast model that skims 15-min chunks for candidates
-        "claude_final_model": "opus",   # strongest model that ranks, sets exact boundaries and critiques
+        "claude_final_model": "sonnet",  # ranks, sets exact boundaries and critiques (opus = best, ~5x the usage)
+        "claude_scan_effort": "low",     # thinking effort per stage: low | medium | high
+        "claude_final_effort": "medium",
+        "lean_ai_v1": True,
         "gemini_api_key": "",
         "gemini_models": list(DEFAULT_MODELS),
         "ai_timeout_s": 600,
@@ -122,6 +126,11 @@ class Settings:
                     if (saved.get("render") or {}).get("mode") == "face":
                         saved["render"]["mode"] = "auto"
                     saved["layouts_v2"] = True
+                # lean AI: ranking moved from Opus to Sonnet by default to save plan usage
+                if not saved.get("lean_ai_v1"):
+                    if saved.get("claude_final_model") == "opus":
+                        saved["claude_final_model"] = "sonnet"
+                    saved["lean_ai_v1"] = True
                 self._merge(saved)
             except (json.JSONDecodeError, OSError):
                 pass

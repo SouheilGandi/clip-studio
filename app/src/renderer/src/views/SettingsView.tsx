@@ -100,8 +100,12 @@ export function SettingsView({ api, onSaved, onRestart, postsTick = 0 }: { api: 
               <Input value={s.claude_scan_model} onChange={(e) => set('claude_scan_model', e.target.value)} placeholder="sonnet" />
             </div>
             <div>
-              <Label hint="Strongest model that ranks, sets exact start/end and double-checks">Claude final model</Label>
-              <Input value={s.claude_final_model} onChange={(e) => set('claude_final_model', e.target.value)} placeholder="opus" />
+              <Label hint="Ranks the candidates, sets exact start/end and double-checks. Opus is a little sharper but uses about 5 times more of your Claude plan.">Claude final model</Label>
+              <Select value={['sonnet', 'opus'].includes(s.claude_final_model) ? s.claude_final_model : 'sonnet'}
+                onChange={(e) => set('claude_final_model', e.target.value)}>
+                <option value="sonnet">Sonnet (recommended, light on your plan)</option>
+                <option value="opus">Opus (best, heavy on your plan)</option>
+              </Select>
             </div>
             <div className="col-span-2">
               <Label hint="From aistudio.google.com. Stored only on this computer.">Gemini API key</Label>

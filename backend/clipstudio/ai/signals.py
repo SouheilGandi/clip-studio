@@ -338,5 +338,6 @@ def tagged_lines(segs: list[dict], sig: Signals | None, s: float = 0, e: float =
     for g in segs:
         if g["e"] < s or g["s"] > e:
             continue
-        rows.append(f"[{g['s']:.1f}-{g['e']:.1f}] {g['text']}" + (sig.tag(g["s"], g["e"]) if sig else ""))
+        # start time only: the end is the next line's start, and every character is paid for
+        rows.append(f"[{g['s']:.1f}] {g['text'].strip()}" + (sig.tag(g["s"], g["e"]) if sig else ""))
     return "\n".join(rows)

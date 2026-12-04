@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import engine
-from .ai import build_prompt, learn, pick_clips, picker, signals
+from .ai import build_prompt, learn, pick_clips, picker, signals, usage
 from .campaigns import apply_campaign
 from .db import DB
 from .settings import Settings, app_home
@@ -67,9 +67,11 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     log(f"[{job['id']}] classic picker")
     t0 = time.time()
     try:
+        m = usage.Meter()
         classic, prov = pick_clips(build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration), n, mn, mx,
-                                                guidance=guidance), opts)
+                                                guidance=guidance), {**opts, usage.METER_KEY: m})
         rows, stats = _rows(classic, words)
+        stats["usage"] = m.as_dict()
         lines += [f"### Classic (one prompt, {prov}, {time.time() - t0:.0f}s) · {stats}", "", *rows, ""]
     except Exception as e:
         lines += [f"### Classic failed: {e}", ""]
@@ -81,8 +83,11 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
         sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration,
                               picker.all_words(segs))
         taste = learn.prompt_block(learn.summarize(db.feedback_clips(job.get("campaign_id"), exclude_job=job["id"])))
-        smart, prov, report = picker.pick(segs, duration, opts, n, mn, mx, [], guidance, sig, taste, log)
+        m = usage.Meter()
+        smart, prov, report = picker.pick(segs, duration, {**opts, usage.METER_KEY: m}, n, mn, mx, [], guidance,
+                                          sig, taste, log)
         rows, stats = _rows(smart, words)
+        stats["usage"] = m.as_dict()
         lines += [f"### Smart ({prov}, {time.time() - t0:.0f}s) · {stats}", "",
                   f"signals found: {report.get('signals') or 'none'} · candidates: {report.get('candidates')} · "
                   f"ranking: {report.get('final')} · critic dropped: {report.get('dropped', report.get('critic'))} · "

@@ -98,9 +98,10 @@ def _fake_ask(calls):
                 {"id": 1, "start": 3, "end": 20, "start_quote": "Nobody tells you this about",
                  "end_quote": "That is the real lesson.", "title": "He lost it all",
                  "why": "loss + comeback", "marks": {"hook": 9, "payoff": 8, "standalone": 9, "emotion": 8, "reach": 9},
-                 "reasons": {"hook": "bold claim"}},
+                 "reasons": {"hook": "bold claim"}, "keep": True, "doubt": "strong"},
                 {"id": 2, "start": 30, "end": 40, "start_quote": "Anyway subscribe and", "end_quote": "next time.",
-                 "title": "Outro", "why": "-", "marks": {"hook": 2, "payoff": 1, "standalone": 3, "emotion": 1, "reach": 2}}])), "fake"
+                 "title": "Outro", "why": "-", "marks": {"hook": 2, "payoff": 1, "standalone": 3, "emotion": 1, "reach": 2},
+                 "keep": False, "doubt": "warm-up"}])), "fake"
         if prompt.startswith("You are a harsh critic"):
             return parse(json.dumps([{"id": 1, "keep": True, "reason": "strong"},
                                      {"id": 2, "keep": False, "reason": "warm-up"}])), "fake"
@@ -108,13 +109,14 @@ def _fake_ask(calls):
     return ask
 
 
-def test_pick_runs_scan_final_critic_and_snaps():
+def test_pick_runs_scan_and_final_with_its_verdict_and_snaps():
     segs = _segs(STORY)
     calls = []
     sig = Signals({"heat": [[3, 10, 1.0]]}, 40)
     picks, prov, report = picker.pick(segs, 40, {}, n=1, min_len=3, max_len=40, sig=sig,
                                       taste="\nMY TASTE: x\n", ask=_fake_ask(calls))
-    assert [c[0] for c in calls] == ["scan", "final", "final"]
+    assert [c[0] for c in calls] == ["scan", "final"]  # the critic's verdict comes with the ranking
+    assert '"keep"' in calls[1][1]
     assert "<<replayed 100%>>" in calls[0][1] and "MY TASTE" in calls[0][1]
     assert prov == "fake" and report["dropped"] == ["Outro"]
     assert len(picks) == 1
@@ -279,14 +281,24 @@ def test_no_edge_after_dangling_words_or_commas():
     assert picker._edge_after(words, 5)       # "Yo," + 1.1 s pause: long enough
 
 
+def test_separate_critic_pass_when_asked():
+    calls = []
+    picks, _p, report = picker.pick(_segs(STORY), 40, {"critic_pass": True}, n=1, min_len=3, max_len=40,
+                                    ask=_fake_ask(calls))
+    assert [c[0] for c in calls] == ["scan", "final", "final"]
+    assert report["dropped"] == ["Outro"] and picks[0]["title"] == "He lost it all"
+
+
 def test_critic_off_brief_caps_the_score():
     inner = _fake_ask([])
 
     def ask(prompt, settings, log=None, parse=lambda r: r, tier=None):
-        if prompt.startswith("You are a harsh critic"):
+        if prompt.startswith("You are the senior editor"):
             assert "fits_rules" in prompt
-            return parse(json.dumps([{"id": 1, "keep": True, "fits_rules": False, "reason": "no brand link"},
-                                     {"id": 2, "keep": True, "fits_rules": True, "reason": "ok"}])), "fake"
+            got = json.loads(inner(prompt, settings, log, lambda r: r, tier)[0])
+            got[0].update(keep=True, fits_rules=False, doubt="no brand link")
+            got[1].update(keep=True, fits_rules=True, doubt="ok")
+            return parse(json.dumps(got)), "fake"
         return inner(prompt, settings, log, parse, tier)
     picks, _p, _r = picker.pick(_segs(STORY), 40, {}, n=2, min_len=3, max_len=40, guidance="Mention the bank",
                                 ask=ask)
