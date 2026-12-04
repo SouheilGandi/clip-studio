@@ -28,11 +28,21 @@ def pick_clips(prompt: str, settings: dict, log: Callable[[str], None] = lambda 
     return ask(prompt, settings, log, parse=parse_picks)
 
 
+def for_tier(settings: dict, tier: str | None) -> dict:
+    """Settings with the Claude model of a picking stage: "scan" (fast, many chunks) or
+    "final" (strongest, ranking + critic). Empty setting = the normal Claude model."""
+    if not tier:
+        return settings
+    model = (settings.get(f"claude_{tier}_model") or "").strip()
+    return {**settings, "claude_model": model} if model else settings
+
+
 def ask(prompt: str, settings: dict, log: Callable[[str], None] = lambda m: None,
-        parse: Callable[[str], object] = lambda raw: raw):
+        parse: Callable[[str], object] = lambda raw: raw, tier: str | None = None):
     """Send a prompt to the first provider that answers with something `parse` accepts.
 
     Returns (parsed answer, provider_name). Raises ProviderError if every provider fails."""
+    settings = for_tier(settings, tier)
     errors = []
     for name in settings.get("ai_order") or DEFAULT_ORDER:
         p = PROVIDERS.get(name)

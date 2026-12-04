@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
+import { Scorecard } from '@/components/Scorecard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
@@ -462,6 +463,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                       {clip.score != null && <Badge tone={clip.score >= 80 ? 'good' : clip.score >= 60 ? 'accent' : 'neutral'}>score {clip.score}</Badge>}
                     </div>
                     <p className="text-xs text-muted">{clip.why || '—'}</p>
+                    {clip.scorecard && <Scorecard card={clip.scorecard} />}
                   </div>
                   {!!clip.checks?.length && <div className="space-y-1.5 border-t border-line pt-4">
                     <span className="text-xs font-semibold">Campaign rules</span>
@@ -556,6 +558,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
               <div className={cn('mt-1 font-display text-6xl font-bold leading-none tracking-[-0.04em] tabular-nums',
                 (clip.score ?? 0) >= 80 ? 'text-accent' : 'text-ink')}>{clip.score ?? '–'}</div>
               <p className="mt-3 text-[13px] leading-relaxed text-muted">{clip.why || 'No reason given.'}</p>
+              {clip.scorecard && <div className="mt-4"><Scorecard card={clip.scorecard} /></div>}
             </div>
             {!!clip.checks?.length && (
               <div className="rounded-3xl bg-panel p-5">

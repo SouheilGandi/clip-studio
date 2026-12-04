@@ -5,6 +5,7 @@ import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button, Pills } from '@/components/ui/button'
 import { PostDialog } from '@/components/Posting'
+import { Scorecard } from '@/components/Scorecard'
 
 export type GridTab = 'review' | 'approved' | 'rejected' | 'all'
 
@@ -57,10 +58,15 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
           )}
           <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/55 to-transparent" />
           {clip.score != null && (
-            <span className={cn('absolute left-3 top-2 font-display text-[28px] font-bold leading-none tracking-[-0.04em] tabular-nums [text-shadow:0_1px_8px_rgba(0,0,0,0.5)]', scoreTone(clip.score))}
+            <span className={cn('peer absolute left-3 top-2 font-display text-[28px] font-bold leading-none tracking-[-0.04em] tabular-nums [text-shadow:0_1px_8px_rgba(0,0,0,0.5)]', scoreTone(clip.score))}
               title="AI score">
               {clip.score}
             </span>
+          )}
+          {clip.scorecard && (
+            <div className="pointer-events-none absolute inset-x-2 top-11 z-10 rounded-2xl border border-line bg-panel/95 p-3 text-ink opacity-0 shadow-lg transition-opacity peer-hover:opacity-100">
+              <Scorecard card={clip.scorecard} compact />
+            </div>
           )}
           <span className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 px-2 py-0.5 text-[11px] tabular-nums text-white">
             {fmtTime(clip.end - clip.start)}

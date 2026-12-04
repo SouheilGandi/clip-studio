@@ -17,7 +17,7 @@ from . import engine, motion, reframe
 from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules, style_defaults
 from . import problems
-from .ai import ask, build_prompt, pick_clips
+from .ai import ask, build_prompt, learn, pick_clips, picker, signals
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -567,7 +567,7 @@ class JobQueue:
         end = min(float(job.get("duration") or end), float(end))
         if end - start < 1:
             raise ValueError("a clip must be at least 1 second long")
-        cid = self.db.add_clip(jid, round(start, 2), round(end, 2), title.strip(), "added by you")
+        cid = self.db.add_clip(jid, round(start, 2), round(end, 2), title.strip(), "added by you", by_ai=False)
         self.db.update_clip(cid, status="rendering")
         self.hub.publish({"type": "clips", "job_id": jid})
         self.render_pool.submit(self._rerender_safe, cid)
@@ -826,6 +826,35 @@ class JobQueue:
             self.db.update_clip(cid, status="failed", error=str(e)[:500])
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
 
+    def _pick(self, jid: int, job: dict, workdir: Path, src: Path | None, segs: list, duration: float,
+              opts: dict, guidance: str, n: int, avoid: list, cancel) -> tuple[list[dict], str]:
+        """Pick clips with the smart picker (falls back to the classic single prompt)."""
+        log = lambda m: self._set(jid, message=m)  # noqa: E731
+        min_len, max_len = int(opts["min_len"]), int(opts["max_len"])
+        if opts.get("picker", "smart") != "classic":
+            try:
+                sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log, cancel),
+                                     duration, picker.all_words(segs))
+                taste = learn.prompt_block(learn.summarize(
+                    self.db.feedback_clips(job.get("campaign_id"), exclude_job=jid)))
+                picks, provider, report = picker.pick(segs, duration, opts, n, min_len, max_len, avoid, guidance,
+                                                      sig, taste, log, cancel)
+                (workdir / "pick_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1),
+                                                          encoding="utf-8")
+                if picks or cancel():
+                    return picks, provider
+            except engine.Cancelled:
+                raise
+            except Exception as e:
+                problems.note_exception("picking", job_id=jid)
+                log(f"smart picking failed ({str(e)[:120]}), trying the classic picker")
+        prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration), n, min_len, max_len,
+                              avoid=avoid, guidance=guidance)
+        try:
+            return pick_clips(prompt, opts, log=log)
+        except ProviderError as e:
+            raise RuntimeError(str(e))
+
     def _pick_more_safe(self, jid: int, count: int) -> None:
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         try:
@@ -833,18 +862,16 @@ class JobQueue:
             existing = self.db.clips(jid)
             avoid = [(c["start"], c["end"]) for c in existing]
             self._set(jid, status="picking", progress=0, message=f"asking the AI for {count} more moments")
-            prompt = build_prompt(engine.transcript_lines(segs), engine.fmt_ts(job["duration"] or 0), count,
-                                  int(opts["min_len"]), int(opts["max_len"]), avoid=avoid, guidance=guidance)
-            try:
-                picks, provider = pick_clips(prompt, opts, log=lambda m: self._set(jid, message=m))
-            except ProviderError as e:
-                raise RuntimeError(str(e))
             dur = job["duration"] or 1e9
+            picks, provider = self._pick(jid, job, workdir, src, segs, dur, opts, guidance, count, avoid, cancel)
+            if cancel():
+                raise engine.Cancelled()
             picks = [p for p in picks if p["start"] < dur and not any(
                 min(p["end"], e) - max(p["start"], s) > 0.5 * (p["end"] - p["start"]) for s, e in avoid)]
             if not picks:
                 raise RuntimeError("the AI found no new moments that don't overlap existing clips")
-            ids = [self.db.add_clip(jid, p["start"], min(p["end"], dur), p["title"], p.get("why", ""), p.get("score"))
+            ids = [self.db.add_clip(jid, p["start"], min(p["end"], dur), p["title"], p.get("why", ""), p.get("score"),
+                                    p.get("scorecard"))
                    for p in picks]
             for n, cid in enumerate(ids, 1):
                 if cancel():
@@ -990,10 +1017,10 @@ class JobQueue:
             if cancel():
                 raise engine.Cancelled()
             self._set(jid, status="picking", progress=0, message="asking the AI for the best moments")
-            try:
-                picks, provider = pick_clips(prompt, opts, log=lambda m: self._set(jid, message=m))
-            except ProviderError as e:
-                raise RuntimeError(str(e))
+            picks, provider = self._pick(jid, job, workdir, src, segs, duration, opts, guidance,
+                                         int(opts["num_picks"]), [], cancel)
+            if cancel():
+                raise engine.Cancelled()
             picks = [p for p in picks if p["start"] < duration]
             for p in picks:
                 p["end"] = min(p["end"], duration)
