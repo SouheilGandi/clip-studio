@@ -36,3 +36,4 @@ def classic_picker_by_default(monkeypatch):
     from clipstudio import settings
     real = settings.defaults
     monkeypatch.setattr(settings, "defaults", lambda: {**real(), "picker": "classic"})
+    monkeypatch.setenv("CLIPSTUDIO_NO_WARM", "1")  # no background preview encodes racing tmp folders

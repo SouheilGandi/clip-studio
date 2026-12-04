@@ -357,6 +357,10 @@ export class Api {
   status = () => this.req<{ providers: ProviderStatus[]; ffmpeg: boolean; work_dir: string }>('/status')
   clipUrl = (id: number, v?: number | string) => `${this.base}/clips/${id}/video${v ? `?v=${v}` : ''}`
   sourceUrl = (jobId: number) => `${this.base}/jobs/${jobId}/source`
+  /** A light 720p copy of [start, end] for the editor; times in it start at `from`. */
+  previewRange = (jobId: number, start: number, end: number) =>
+    this.req<{ url: string; from: number; to: number }>(`/jobs/${jobId}/preview?start=${start.toFixed(2)}&end=${end.toFixed(2)}`)
+  fileUrl = (path: string) => `${this.base}${path}`
   transcript = (jobId: number) => this.req<Segment[]>(`/jobs/${jobId}/transcript`)
   review = (clipId: number, action: 'approve' | 'reject' | 'reset') =>
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })

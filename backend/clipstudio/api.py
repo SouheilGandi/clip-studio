@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import posting, problems, publish, social, styles
+from . import posting, preview, problems, publish, social, styles
 from .publisher import Publisher, connected
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
@@ -353,6 +353,29 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         if not src:
             raise HTTPException(404, "source video not found")
         return FileResponse(src, media_type="video/mp4")
+
+    @app.get("/jobs/{jid}/preview")
+    def job_preview(jid: int, start: float, end: float):
+        """A light copy of [start, end] for the editor (made on first ask, a few seconds)."""
+        job = db.job(jid)
+        src = next(Path(job["workdir"]).glob("source.*"), None) if job and job.get("workdir") else None
+        if not src:
+            raise HTTPException(404, "source video not found")
+        try:
+            f, a, b = preview.make(Path(job["workdir"]), src, start, end, job.get("duration"))
+        except Exception as e:
+            raise HTTPException(500, str(e)[:300])
+        return {"url": f"/jobs/{jid}/preview/{f.name}", "from": a, "to": b}
+
+    @app.get("/jobs/{jid}/preview/{name}")
+    def job_preview_file(jid: int, name: str):
+        job = db.job(jid)
+        if not job or not job.get("workdir") or not preview.NAME.match(name):
+            raise HTTPException(404, "preview not found")
+        p = Path(job["workdir"]) / "preview" / name
+        if not p.exists():
+            raise HTTPException(404, "preview not found")
+        return FileResponse(p, media_type="video/mp4")
 
     @app.get("/jobs/{jid}/transcript")
     def job_transcript(jid: int):
