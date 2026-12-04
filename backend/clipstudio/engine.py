@@ -273,6 +273,8 @@ class RenderOptions:
     logo_pos: str = "tr"          # tl | tr | bl | br
     logo_scale: float = 0.12      # logo width as a fraction of the frame width
     logo_opacity: float = 1.0
+    logo_x: Optional[float] = None  # logo centre, 0-1 of the frame width (dragged by hand); None = logo_pos
+    logo_y: Optional[float] = None  # logo centre, 0-1 of the frame height
     watermark: str = ""           # small text burned on the whole clip ("" = none)
     watermark_opacity: float = 0.35
     watermark_size: float = 0.022  # text height as a fraction of the frame height
@@ -368,15 +370,29 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
 LOGO_MARGIN = 48
 
 
+def logo_spec(opts: RenderOptions) -> Optional[dict]:
+    """The campaign logo as an overlay spec. Placed by hand (centre logo_x/logo_y as fractions of
+    the frame, so it lands in the same spot on the 9:16 and the 4:5 X frame) or in a corner."""
+    if not opts.logo or not Path(opts.logo).exists():
+        return None
+    m = LOGO_MARGIN
+    if opts.logo_x is not None and opts.logo_y is not None:
+        cx, cy = _clamp(float(opts.logo_x), 0, 1), _clamp(float(opts.logo_y), 0, 1)
+        # centre on the spot, never past the frame edges
+        x, y = f"max(0\\,min(W-w\\,W*{cx:.4f}-w/2))", f"max(0\\,min(H-h\\,H*{cy:.4f}-h/2))"
+    else:
+        x = f"{m}" if opts.logo_pos in ("tl", "bl") else f"W-w-{m}"
+        # bottom logos sit a bit higher, top logos above the hook title
+        y = f"{m}" if opts.logo_pos in ("tl", "tr") else f"H-h-{m + 120}"
+    return {"path": opts.logo, "w": opts.logo_scale, "opacity": opts.logo_opacity, "x": x, "y": y}
+
+
 def image_specs(opts: RenderOptions) -> list[dict]:
     """Every image to burn in (campaign logo first, then the clip's overlays) as overlay specs."""
     out = []
-    m = LOGO_MARGIN
-    if opts.logo and Path(opts.logo).exists():
-        out.append({"path": opts.logo, "w": opts.logo_scale, "opacity": opts.logo_opacity,
-                    "x": f"{m}" if opts.logo_pos in ("tl", "bl") else f"W-w-{m}",
-                    # bottom logos sit a bit higher, top logos above the hook title
-                    "y": f"{m}" if opts.logo_pos in ("tl", "tr") else f"H-h-{m + 120}"})
+    logo = logo_spec(opts)
+    if logo:
+        out.append(logo)
     for o in opts.overlays or []:
         p = o.get("path")
         if not p or not Path(p).exists():
@@ -1030,10 +1046,15 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         if lay["head"]:
             graph += f";[base]drawbox=x=0:y=0:w={X_W}:h={lay['head']}:color={bar}:t=fill[hd]"
             top = "hd"
+        logo = logo_spec(opts)
+        images = ["-loop", "1", "-i", str(logo["path"])] if logo else []
+        if logo:
+            lchain, top = image_chain(top, [logo], 1)
+            graph += ";" + lchain
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         graph += f";[{top}]ass={ass_name}{fontsdir},setsar=1[v]"
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, "-filter_complex", graph,
-               "-map", "[v]", "-map", "0:a?"]
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
+               "-map", "[v]", "-map", "0:a?", *(["-shortest"] if logo else [])]
         audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
         try:
             _run([*cmd, *video_encoder(opts), *audio, out_path.name], cancel, cwd=out)

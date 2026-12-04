@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { CampaignPostingCard, PLATFORM_LABEL } from '@/components/Posting'
+import { LogoPlacer, LogoPlacerDialog } from '@/components/LogoPlacer'
 import { Input, Label, Select, Textarea } from '@/components/ui/field'
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i
@@ -54,6 +55,7 @@ function LogoCard({ api, campaign, rules, setRules }: {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [drag, setDrag] = useState(false)
+  const [big, setBig] = useState(false)
 
   async function upload(path: string | undefined) {
     if (!path) return
@@ -68,6 +70,7 @@ function LogoCard({ api, campaign, rules, setRules }: {
     }
   }
 
+  const custom = rules.logo_x != null && rules.logo_y != null
   const pos = POSITIONS.find((p) => p.id === rules.logo_position) ?? POSITIONS[1]
   return (
     <Card className={cn(drag && 'border-accent ring-2 ring-accent/30')}
@@ -83,21 +86,11 @@ function LogoCard({ api, campaign, rules, setRules }: {
         <CardTitle>Logo & watermark</CardTitle>
         <span className="ml-auto text-xs text-muted">Shown on every clip of this campaign</span>
       </CardHeader>
-      <CardBody className="grid grid-cols-[120px_1fr] gap-5">
-        <div className="relative aspect-[9/16] overflow-hidden rounded-lg border border-line bg-gradient-to-b from-panel-2 to-black">
-          <div className="absolute inset-x-[12%] top-[14%] rounded bg-white/90 py-0.5 text-center text-[7px] font-bold text-black">HOOK TITLE</div>
-          <div className="absolute inset-x-[10%] bottom-[30%] text-center text-[8px] font-black text-white">CAPTIONS HERE</div>
-          {campaign.logo_path && (
-            <img src={api.logoUrl(campaign.id, campaign.updated_at)} alt="logo"
-              className={cn('absolute object-contain', pos.cls)}
-              style={{ width: `${rules.logo_scale * 100}%`, opacity: rules.logo_opacity }} />
-          )}
-          {!!rules.watermark_text && (
-            <div className="absolute inset-x-0 flex -translate-y-1/2 justify-center text-[6px] font-bold text-white"
-              style={{ top: rules.watermark_position === 'top' ? '4.5%' : '86%', opacity: rules.watermark_opacity ?? 0.35 }}>
-              {rules.watermark_text}
-            </div>
-          )}
+      <CardBody className="grid grid-cols-[auto_1fr] gap-5">
+        <div className="space-y-1.5">
+          <LogoPlacer api={api} campaign={campaign} rules={rules} setRules={setRules} height={300} onExpand={() => setBig(true)} />
+          <button onClick={() => setBig(true)} className="w-full text-center text-[11px] text-muted hover:text-ink cursor-pointer">Open large preview</button>
+          {big && <LogoPlacerDialog api={api} campaign={campaign} rules={rules} setRules={setRules} onClose={() => setBig(false)} />}
         </div>
         <div className="space-y-4">
           {rules.logo_required && !campaign.logo_path && (
@@ -116,12 +109,12 @@ function LogoCard({ api, campaign, rules, setRules }: {
             <span className="self-center text-[11px] text-muted">or drop an image here · PNG with transparency looks best</span>
           </div>
           <div>
-            <Label>Position</Label>
+            <Label hint="Or drag the logo on the frame and pull a corner to resize it">Position{custom ? ' · your own spot' : ''}</Label>
             <div className="grid grid-cols-4 gap-1.5">
               {POSITIONS.map((p) => (
-                <button key={p.id} onClick={() => setRules({ ...rules, logo_position: p.id })}
+                <button key={p.id} onClick={() => setRules({ ...rules, logo_position: p.id, logo_x: null, logo_y: null })}
                   className={cn('rounded-md border px-2 py-1.5 text-xs cursor-pointer',
-                    p.id === pos.id ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-ink')}>
+                    !custom && p.id === pos.id ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-ink')}>
                   {p.label}
                 </button>
               ))}
@@ -130,7 +123,7 @@ function LogoCard({ api, campaign, rules, setRules }: {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label>Size · {Math.round(rules.logo_scale * 100)}% of width</Label>
-              <input type="range" min={5} max={40} value={Math.round(rules.logo_scale * 100)} className="w-full accent-[var(--color-accent)]"
+              <input type="range" min={3} max={60} value={Math.round(rules.logo_scale * 100)} className="w-full accent-[var(--color-accent)]"
                 onChange={(e) => setRules({ ...rules, logo_scale: Number(e.target.value) / 100 })} />
             </div>
             <div>
@@ -292,7 +285,7 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
     try {
       const r = await api.readRules(campaign.id, rulesText, pdf)
       // keep the logo look you already chose unless the rules name a position
-      setRules({ ...r.rules, logo_scale: rules.logo_scale, logo_opacity: rules.logo_opacity })
+      setRules({ ...r.rules, logo_scale: rules.logo_scale, logo_opacity: rules.logo_opacity, logo_x: rules.logo_x, logo_y: rules.logo_y })
       setRulesText(r.rules_text)
       setPdf('')
       setFromAi(true)

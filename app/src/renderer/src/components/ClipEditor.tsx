@@ -566,7 +566,11 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
         )}
         {logo && (
           <img src={api.logoUrl(campaignId!, logoVersion)} alt="" className="pointer-events-none absolute"
-            style={{
+            style={logo.x != null && logo.y != null ? {
+              // placed by hand in the campaign: centre on that spot, like the export
+              width: OUT_W * logo.scale * k, opacity: logo.opacity,
+              left: `${logo.x * 100}%`, top: `${logo.y * 100}%`, transform: 'translate(-50%, -50%)'
+            } : {
               width: OUT_W * logo.scale * k, opacity: logo.opacity,
               ...(logo.pos.startsWith('t') ? { top: LOGO_MARGIN * k } : { bottom: (LOGO_MARGIN + 120) * k }),
               ...(logo.pos.endsWith('l') ? { left: LOGO_MARGIN * k } : { right: LOGO_MARGIN * k })
