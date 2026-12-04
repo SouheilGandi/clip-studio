@@ -13,13 +13,13 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import posting, publish, social, styles
+from . import posting, problems, publish, social, styles
 from .publisher import Publisher, connected
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
@@ -49,6 +49,12 @@ class ClipEdit(BaseModel):
     layout: dict | None = None       # engine.clean_layout: {mode, cam, split, frame, subject, bg, bg_color, seam}
     overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
     render: bool = False             # rebuild the video now (default: on export)
+
+
+class ProblemReport(BaseModel):
+    message: str = Field(max_length=2000)
+    detail: str = Field(default="", max_length=20000)
+    source: str = Field(default="window", max_length=40)
 
 
 class PunchRequest(BaseModel):
@@ -189,6 +195,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     home.mkdir(parents=True, exist_ok=True)
     settings = Settings(home / "settings.json")
     db = DB(home / "clipstudio.db")
+    plog = problems.init(home)
     hub = EventHub()
     queue = JobQueue(db, settings, hub, home)
 
@@ -234,6 +241,30 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     app.state.db, app.state.settings, app.state.queue, app.state.hub = db, settings, queue, hub
     app.state.publisher = publisher
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, exc: Exception):
+        """Anything an endpoint didn't expect: keep it in the Problems list, answer 500."""
+        import traceback
+        plog.record("api", f"{request.method} {request.url.path}: {type(exc).__name__}: {exc}",
+                    "".join(traceback.format_exception(exc)))
+        return JSONResponse({"detail": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    @app.get("/problems")
+    def list_problems(limit: int = 200):
+        items = plog.items(db, limit)
+        return {"items": items, "count": len(items), "log_file": str(plog.file)}
+
+    @app.post("/problems/clear")
+    def clear_problems():
+        plog.clear()
+        return {"ok": True}
+
+    @app.post("/problems/report")
+    def report_problem(r: ProblemReport):
+        """Errors from the app window (crashes in a screen, failed requests)."""
+        plog.record(r.source or "window", r.message, r.detail)
+        return {"ok": True}
 
     @app.get("/health")
     def health():
