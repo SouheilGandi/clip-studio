@@ -98,11 +98,12 @@ def parse_final(raw: str) -> list[dict]:
     return out
 
 
-def parse_critic(raw: str) -> dict[int, tuple[bool, str]]:
+def parse_critic(raw: str) -> dict[int, tuple[bool, str, bool]]:
     out = {}
     for d in _json_array(raw):
         try:
-            out[int(d["id"])] = (bool(d.get("keep", True)), str(d.get("reason", ""))[:160])
+            out[int(d["id"])] = (bool(d.get("keep", True)), str(d.get("reason", ""))[:160],
+                                 d.get("fits_rules") is not False)
         except (KeyError, TypeError, ValueError):
             continue
     return out
@@ -158,9 +159,22 @@ def _sentence_end(w: str) -> bool:
     return w.rstrip().endswith((".", "!", "?", "…", "。", "！", "？"))
 
 
+# words a sentence can't end on ("with his", "Brenda I"): a pause after them is a hesitation
+DANGLING = {"a", "an", "the", "and", "or", "but", "to", "of", "with", "from", "by", "my", "your", "his",
+            "their", "our", "its", "i", "if", "because", "le", "la", "les", "un", "une", "des", "du", "et",
+            "mais", "je", "tu", "il", "ils", "mon", "ton", "son", "ma", "ta", "sa", "pour", "avec", "dans"}
+LONG_PAUSE_S = 0.9  # after a comma or a dangling word, only a long silence ends the sentence
+
+
 def _edge_after(words: list[dict], i: int) -> bool:
     """A sentence ends after word i: punctuation, or a pause (transcripts often lack punctuation)."""
-    return i + 1 >= len(words) or _sentence_end(words[i]["w"]) or words[i + 1]["s"] - words[i]["e"] >= PAUSE_S
+    if i + 1 >= len(words) or _sentence_end(words[i]["w"]):
+        return True
+    gap = words[i + 1]["s"] - words[i]["e"]
+    w = words[i]["w"].strip()
+    if w.endswith(",") or _norm(w) in DANGLING:
+        return gap >= LONG_PAUSE_S and _norm(w) not in DANGLING
+    return gap >= PAUSE_S
 
 
 def _edge_before(words: list[dict], i: int) -> bool:
@@ -392,9 +406,14 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
         verdict, _p = ask(critic_prompt(text, guidance), settings, parse=parse_critic, tier="final")
         good, weak = [], []
         for i, p in enumerate(chosen, 1):
-            keep, why = verdict.get(i, (True, ""))
+            keep, why, fits = verdict.get(i, (True, "", True))
             if why:
                 p["scorecard"]["critic"] = why
+            if rules and not fits:  # the critic says it misses the brief: the score must show it
+                marks = p["scorecard"].setdefault("marks", {})
+                marks["rules"] = min(marks.get("rules", 3), 3)
+                p["score"] = score_of(marks, rules, max(p["scorecard"].get("signals", {}).values(), default=0)) \
+                    if len(marks) >= 3 else min(p["score"] or 55, 55)
             if not keep:
                 p["scorecard"]["flagged"] = True
             (good if keep else weak).append(p)

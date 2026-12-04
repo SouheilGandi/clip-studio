@@ -86,8 +86,8 @@ below (its exact words are shown), decide if it is worth posting. Drop a clip if
 - it needs context from the rest of the video to make sense,
 - it ends before the payoff or trails off after it,
 - it is boring, too niche, or near-identical to a better clip in this list{rules_drop}.
-Keep it otherwise. Reply with ONLY a JSON array, nothing else:
-[{{"id": 1, "keep": true, "reason": "max 12 words"}}]
+Keep it otherwise.{rules_ask} Reply with ONLY a JSON array, nothing else:
+[{{"id": 1, "keep": true{rules_eg}, "reason": "max 12 words"}}]
 
 CLIPS:
 """
@@ -126,4 +126,8 @@ def final_prompt(candidates: str, duration: str, n: int, min_len: int, max_len: 
 
 def critic_prompt(clips: str, guidance: str = "") -> str:
     drop = ",\n- it breaks the campaign rules:\n" + guidance.strip() if guidance.strip() else ""
-    return CRITIC.format(rules_drop=drop) + clips
+    r = bool(guidance.strip())
+    return CRITIC.format(rules_drop=drop,
+                         rules_ask=("\nAlso say if it clearly delivers what the campaign rules ask (fits_rules)."
+                                    if r else ""),
+                         rules_eg=', "fits_rules": true' if r else "") + clips

@@ -176,7 +176,7 @@ def collect(workdir: Path, src: Path | None, source_url: str, duration: float,
     except Exception:
         pass
     sig["sources"] = [k for k in ("heat", "chat", "loud") if sig[k]]
-    if not cancel():
+    if not cancel() and src is not None and src.exists():  # no video yet: try again next time
         try:
             path.write_text(json.dumps(sig), encoding="utf-8")
         except OSError:
@@ -267,13 +267,14 @@ class Signals:
         if self.has["laugh"]:
             out["laugh"] = float(self.laugh[a:b].max(initial=0))
         if self.has["fast"]:
-            out["fast"] = min(1.0, float(self.fast[a:b].max(initial=0)) / (FAST_RATIO * 1.4))
+            f = float(self.fast[a:b].max(initial=0))
+            out["fast"] = min(1.0, f / (FAST_RATIO * 1.4)) if f >= FAST_RATIO else 0.0
         return out
 
     def window(self, s: float, e: float) -> dict:
         """Peak of each signal in [s, e], scaled 0..1 (1 = clearly hot)."""
         a, b = max(0, int(s)), max(int(s) + 1, min(self.n, int(np.ceil(e))))
-        return {k: round(v, 2) for k, v in self._peaks(a, b).items()}
+        return {k: round(v, 2) for k, v in self._peaks(a, b).items() if v > 0}
 
     def strength(self, s: float, e: float) -> float:
         w = self.window(s, e)
