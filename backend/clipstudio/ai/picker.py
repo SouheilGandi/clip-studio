@@ -39,7 +39,7 @@ EDGE_BACK_S = 3.0      # how far a boundary may move back to reach a sentence ed
 EDGE_FWD_S = 4.0       # how far an end may run on to finish its sentence
 
 WEIGHTS = {"hook": 25, "payoff": 20, "standalone": 20, "emotion": 15, "reach": 20}
-RULES_WEIGHT = 15
+RULES_WEIGHT = 30     # with campaign rules, fitting them matters as much as the hook
 MARKS = ("hook", "payoff", "standalone", "emotion", "reach", "rules")
 
 Log = Callable[[str], None]
@@ -235,6 +235,8 @@ def score_of(marks: dict, rules: bool, hot: float = 0.0) -> int | None:
     if len(got) < 3:
         return None
     total = sum(marks[k] * w for k, w in got.items()) / (10 * sum(got.values())) * 100
+    if rules and marks.get("rules", 10) <= 3:
+        total = min(total, 55)  # off-brief clips never outrank clips that deliver the campaign
     return max(0, min(100, int(round(total + 5 * hot))))
 
 

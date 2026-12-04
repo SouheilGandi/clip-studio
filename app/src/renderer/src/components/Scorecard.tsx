@@ -4,7 +4,9 @@ import { cn } from '@/lib/utils'
 const LABELS: Record<string, string> = {
   hook: 'Hook', payoff: 'Payoff', standalone: 'No context needed', emotion: 'Emotion', reach: 'Broad appeal', rules: 'Campaign rules'
 }
-const SIGNALS: Record<string, string> = { replay: 'Replayed on YouTube', chat: 'Chat reacted', loud: 'Loud moment' }
+const SIGNALS: Record<string, string> = {
+  replay: 'Replayed on YouTube', chat: 'Chat reacted', loud: 'Loud moment', react: 'Laughing / cheering', laugh: 'Laughter', fast: 'Fast, excited talk'
+}
 
 function tone(v: number) {
   return v >= 8 ? 'bg-good' : v >= 5 ? 'bg-accent' : 'bg-bad'

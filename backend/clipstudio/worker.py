@@ -834,7 +834,7 @@ class JobQueue:
         if opts.get("picker", "smart") != "classic":
             try:
                 sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log, cancel),
-                                     duration)
+                                     duration, picker.all_words(segs))
                 taste = learn.prompt_block(learn.summarize(
                     self.db.feedback_clips(job.get("campaign_id"), exclude_job=jid)))
                 picks, provider, report = picker.pick(segs, duration, opts, n, min_len, max_len, avoid, guidance,

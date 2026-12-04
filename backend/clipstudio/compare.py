@@ -78,7 +78,8 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     t0 = time.time()
     try:
         src = next(workdir.glob("source.*"), None)
-        sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration)
+        sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration,
+                              picker.all_words(segs))
         taste = learn.prompt_block(learn.summarize(db.feedback_clips(job.get("campaign_id"), exclude_job=job["id"])))
         smart, prov, report = picker.pick(segs, duration, opts, n, mn, mx, [], guidance, sig, taste, log)
         rows, stats = _rows(smart, words)
