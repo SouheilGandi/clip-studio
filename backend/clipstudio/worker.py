@@ -17,7 +17,7 @@ from . import engine, motion, reframe
 from . import publish, styles
 from .campaigns import apply_campaign, normalize_rules, style_defaults
 from . import problems
-from .ai import ask, build_prompt, learn, pick_clips, picker, signals
+from .ai import ask, build_prompt, learn, pick_clips, picker, signals, usage
 from .ai.base import ProviderError
 from .db import ACTIVE, DB
 from .events import EventHub
@@ -831,6 +831,31 @@ class JobQueue:
         """Pick clips with the smart picker (falls back to the classic single prompt)."""
         log = lambda m: self._set(jid, message=m)  # noqa: E731
         min_len, max_len = int(opts["min_len"]), int(opts["max_len"])
+        meter = usage.Meter()
+        opts = {**opts, usage.METER_KEY: meter}
+        try:
+            return self._pick_with(jid, job, workdir, src, segs, duration, opts, guidance, n, avoid, cancel,
+                                   log, min_len, max_len)
+        finally:
+            self._save_usage(jid, meter, log)
+
+    def _save_usage(self, jid: int, meter: "usage.Meter", log) -> None:
+        """Keep what picking cost on the job (added up over "pick more") and say it."""
+        now = meter.as_dict()
+        if not now["calls"]:
+            return
+        job = self.db.job(jid) or {}
+        o = job.get("options") or {}
+        total = usage.Meter(o.get("ai_usage"))
+        total.calls += now["calls"]; total.input += now["input"]; total.cache_write += now["cache_write"]
+        total.cache_read += now["cache_read"]; total.output += now["output"]; total.cost += now["cost"]
+        for m, k in now["models"].items():
+            total.models[m] = total.models.get(m, 0) + k
+        self.db.update_job(jid, options={**o, "ai_usage": total.as_dict(), "ai_usage_last": now})
+        log(f"AI picking used {usage.short(now)}")
+
+    def _pick_with(self, jid, job, workdir, src, segs, duration, opts, guidance, n, avoid, cancel,
+                   log, min_len, max_len) -> tuple[list[dict], str]:
         if opts.get("picker", "smart") != "classic":
             try:
                 sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log, cancel),
@@ -839,6 +864,7 @@ class JobQueue:
                     self.db.feedback_clips(job.get("campaign_id"), exclude_job=jid)))
                 picks, provider, report = picker.pick(segs, duration, opts, n, min_len, max_len, avoid, guidance,
                                                       sig, taste, log, cancel)
+                report["usage"] = opts[usage.METER_KEY].as_dict()
                 (workdir / "pick_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
                 if picks or cancel():
