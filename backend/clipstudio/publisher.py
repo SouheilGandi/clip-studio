@@ -7,11 +7,10 @@ from __future__ import annotations
 
 import threading
 import time
-import traceback
 from pathlib import Path
 from typing import Callable
 
-from . import posting, social
+from . import posting, problems, social
 from .db import DB
 from .events import EventHub
 from .settings import Settings
@@ -52,7 +51,7 @@ class Publisher:
             try:
                 self.run_due()
             except Exception:
-                traceback.print_exc()
+                problems.note_exception("publisher")
 
     def run_due(self) -> list[int]:
         """Publish every due post whose account posts by API. Returns their ids."""
@@ -109,7 +108,7 @@ class Publisher:
                                 url=posting.find_link(p["platform"], r.get("url", "")) or r.get("url") or None)
         except Exception as e:  # shown on the post, with a Retry button
             if not isinstance(e, social.SocialError):
-                traceback.print_exc()
+                problems.note_trace(post_id=pid)
             self.db.update_post(pid, status="failed", error=str(e)[:500])
         out = self.db.post(pid)
         self.hub.publish({"type": "posts", "post_id": pid, "status": out["status"] if out else None})
