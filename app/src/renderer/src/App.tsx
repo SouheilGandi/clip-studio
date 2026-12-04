@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { AlertTriangle, Clapperboard, Loader2, RefreshCw, Send, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Clapperboard, OctagonAlert, Loader2, RefreshCw, Send, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
 import { Post, ProviderStatus, Settings, useBackend } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -8,14 +8,17 @@ import { UploadView } from '@/views/UploadView'
 import { SettingsView } from '@/views/SettingsView'
 import { MediaView } from '@/views/MediaView'
 import { PostsView } from '@/views/PostsView'
+import { ProblemsView } from '@/views/ProblemsView'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 
-type View = 'upload' | 'media' | 'posts' | 'settings'
+type View = 'upload' | 'media' | 'posts' | 'settings' | 'problems'
 
 const NAV: { id: View; label: string; icon: typeof UploadCloud; soon?: boolean }[] = [
   { id: 'upload', label: 'Create', icon: UploadCloud },
   { id: 'media', label: 'Campaigns', icon: Clapperboard },
   { id: 'posts', label: 'Posts', icon: Send },
-  { id: 'settings', label: 'Settings', icon: SettingsIcon }
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
+  { id: 'problems', label: 'Problems', icon: OctagonAlert }
 ]
 
 export default function App() {
@@ -32,6 +35,31 @@ export default function App() {
   }, [api, postsTick])
   useEffect(() => { const t = setInterval(() => setClock((x) => x + 1), 30_000); return () => clearInterval(t) }, [])
   const postsDue = scheduled.filter((p) => p.due_at <= Date.now() / 1000).length
+  const [problemCount, setProblemCount] = useState(0)
+  const failedJobs = jobs.filter((j) => j.status === 'failed').length
+  useEffect(() => {
+    if (api) api.problems().then((r) => setProblemCount(r.count)).catch(() => {})
+  }, [api, failedJobs, postsTick, clipsTick, view])
+
+  // errors in the window itself go to the Problems list too (at most one report per message a minute)
+  const reported = useRef(new Map<string, number>())
+  const report = useCallback((msg: string, detail = '') => {
+    if (!api) return
+    const last = reported.current.get(msg) ?? 0
+    if (Date.now() - last < 60_000) return
+    reported.current.set(msg, Date.now())
+    api.reportProblem(msg, detail).then(() => setProblemCount((n) => n + 1)).catch(() => {})
+  }, [api])
+  useEffect(() => {
+    const onErr = (e: ErrorEvent) => report(`Window error: ${e.message}`, e.error?.stack ?? `${e.filename}:${e.lineno}`)
+    const onRej = (e: PromiseRejectionEvent) => {
+      const r = e.reason as { message?: string; stack?: string } | string
+      report(`Unhandled error: ${typeof r === 'string' ? r : r?.message ?? 'unknown'}`, typeof r === 'string' ? '' : r?.stack ?? '')
+    }
+    window.addEventListener('error', onErr)
+    window.addEventListener('unhandledrejection', onRej)
+    return () => { window.removeEventListener('error', onErr); window.removeEventListener('unhandledrejection', onRej) }
+  }, [report])
 
   useEffect(() => {
     if (!api) return
@@ -50,7 +78,7 @@ export default function App() {
           <span className="font-display text-lg font-bold tracking-tight">Clip Studio</span>
         </button>
         <nav aria-label="Main" className="flex gap-1 rounded-full bg-panel p-1">
-          {NAV.filter((n) => n.id !== 'settings').map((n) => (
+          {NAV.filter((n) => n.id !== 'settings' && n.id !== 'problems').map((n) => (
             <button key={n.id} onClick={() => setView(n.id)} aria-current={view === n.id ? 'page' : undefined}
               className={cn('relative flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-medium transition-colors cursor-pointer',
                 view === n.id ? 'bg-ink text-bg' : 'text-muted hover:text-ink')}>
@@ -66,6 +94,13 @@ export default function App() {
           ))}
         </nav>
         <div className="flex-1" />
+        {problemCount > 0 && (
+          <button onClick={() => setView('problems')} title="Errors and failed items"
+            className={cn('flex h-9 items-center gap-2 rounded-full px-3.5 text-xs font-medium transition-colors cursor-pointer',
+              view === 'problems' ? 'bg-ink text-bg' : 'bg-bad/15 text-bad hover:bg-bad/25')}>
+            <OctagonAlert size={14} /> {problemCount} problem{problemCount === 1 ? '' : 's'}
+          </button>
+        )}
         <div className="group relative">
           <span className="flex h-9 items-center gap-2 rounded-full bg-panel px-3.5 text-xs text-muted">
             <span className={cn('block h-2 w-2 rounded-full', !providers.length ? 'bg-dim' : aiReady ? 'bg-good' : 'bg-warn')} />
@@ -92,7 +127,8 @@ export default function App() {
 
       <main className="min-w-0 flex-1 overflow-y-auto">
         <div className={cn('mx-auto px-8 pb-8 pt-2', view === 'media' ? 'max-w-[1680px]' : 'max-w-6xl')}>
-          {(view === 'posts' || view === 'settings') && <h1 className="mb-6 mt-4 text-4xl font-bold">{NAV.find((n) => n.id === view)?.label}</h1>}
+          {(view === 'posts' || view === 'settings' || view === 'problems') && <h1 className="mb-6 mt-4 text-4xl font-bold">{NAV.find((n) => n.id === view)?.label}</h1>}
+          <ErrorBoundary onError={report} resetKey={view}>
           {error ? (
             <div className="rounded-3xl border border-bad/40 bg-bad/10 p-6 text-sm">
               <div className="mb-2 flex items-center gap-2 font-medium text-bad"><AlertTriangle size={16} /> Backend not running</div>
@@ -111,10 +147,13 @@ export default function App() {
             <MediaView api={api} jobs={jobs} campaigns={campaigns} tick={clipsTick} />
           ) : view === 'posts' ? (
             <PostsView api={api} campaigns={campaigns} tick={postsTick} />
+          ) : view === 'problems' ? (
+            <ProblemsView api={api} tick={postsTick + clipsTick + failedJobs} onChange={setProblemCount} />
           ) : view === 'settings' ? (
             <SettingsView api={api} postsTick={postsTick} onSaved={(s) => { setSettings(s); api.status().then((x) => setProviders(x.providers)) }}
               onRestart={() => connect(true)} />
           ) : null}
+          </ErrorBoundary>
         </div>
       </main>
       <Toaster />
