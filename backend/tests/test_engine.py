@@ -106,3 +106,46 @@ def test_x_layout():
     assert tall["vh"] == 1350 - tall["head"] and tall["vw"] < 1080
     ass = styles.build_x_ass([], 0, 5, "Hook", st, wide)
     assert "PlayResY: 1350" in ass and "Style: Head," in ass and "Hook" in ass.splitlines()[-1]
+
+
+def _pixel(path, x, y):
+    import subprocess
+    px = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", "1", "-i", str(path), "-frames:v", "1",
+                         "-vf", f"crop=4:4:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                        capture_output=True, check=True).stdout
+    return px[0], px[1], px[2]
+
+
+def test_logo_placed_by_hand_lands_on_its_spot_in_both_shapes(tmp_path, sample_video):
+    import subprocess
+    from conftest import FAKE_SEGS
+    from clipstudio import styles
+    img = tmp_path / "logo.png"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=300x120",
+                    "-frames:v", "1", str(img)], check=True)
+    opts = engine.RenderOptions(mode="center", preset="ultrafast", captions=False, title=False,
+                                logo=str(img), logo_scale=0.2, logo_x=0.3, logo_y=0.6)
+    out = tmp_path / "v.mp4"
+    engine.render_clip(sample_video, FAKE_SEGS, 1.0, 4.0, "", out, opts)
+    r, g, b = _pixel(out, int(1080 * 0.3) - 2, int(1920 * 0.6) - 2)
+    assert b > 150 and r < 80 and g < 80, (r, g, b)
+    # far corner on purpose: the logo stays inside the frame
+    opts.logo_x, opts.logo_y = 1.0, 0.0
+    engine.render_clip(sample_video, FAKE_SEGS, 1.0, 4.0, "", out, opts)
+    r, g, b = _pixel(out, 1080 - 10, 10)
+    assert b > 150 and r < 80 and g < 80, (r, g, b)
+    # the X 4:5 version gets the logo at the same relative spot
+    opts.logo_x, opts.logo_y = 0.3, 0.6
+    xo = tmp_path / "x" / "clip.mp4"
+    engine.render_x_clip(sample_video, FAKE_SEGS, 1.0, 4.0, "Headline", xo, opts, style=styles.resolve_style(),
+                         fonts=styles.BUNDLED_FONTS)
+    r, g, b = _pixel(xo, int(1080 * 0.3) - 2, int(1350 * 0.6) - 2)
+    assert b > 150 and r < 80 and g < 80, (r, g, b)
+    assert 2.5 < engine.probe_duration(xo) < 4.5
+
+
+def test_rules_keep_logo_spot_in_range():
+    from clipstudio.campaigns import normalize_rules
+    r = normalize_rules({"logo_x": 1.7, "logo_y": "0.25"})
+    assert r["logo_x"] == 1.0 and r["logo_y"] == 0.25
+    assert normalize_rules({})["logo_x"] is None
