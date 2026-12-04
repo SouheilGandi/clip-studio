@@ -54,7 +54,7 @@ Reply with ONLY a JSON array, nothing else:
 [{{"start": 83.2, "end": 121.5, "hook": "the opening line", "why": "short reason", "potential": 74}}]
 "potential" = 0-100, how far this could go; be honest and spread the numbers out.
 
-TRANSCRIPT PART (seconds; whole video is {dur}):
+TRANSCRIPT PART (each line starts at [second]; whole video is {dur}):
 """
 
 FINAL = """You are the senior editor choosing which short-form clips (TikTok / Reels / Shorts) to post.
@@ -71,11 +71,15 @@ For each chosen clip set EXACT boundaries inside its excerpt:
 Mark each clip 0-10 on: hook, payoff, standalone, emotion, reach{rules_key}. Be strict: 9-10 is rare.{rules_strict}
 Give a short reason (max 12 words) for each mark.
 "title" = a 3-7 word on-screen hook in the video's language. "why" = one sentence on why it works.
+Then judge each chosen clip like a harsh critic: "keep": false if it opens on warm-up / filler,
+needs context from the rest of the video, ends before the payoff or trails off, or is boring / niche /
+near-identical to a better pick{rules_drop}. "doubt" = max 12 words on its weakest point.
 
 Reply with ONLY a JSON array, nothing else:
 [{{"id": 3, "start": 83.2, "end": 121.5, "start_quote": "...", "end_quote": "...", "title": "...",
   "why": "...", "marks": {{"hook": 8, "payoff": 7, "standalone": 9, "emotion": 6, "reach": 7{rules_eg}}},
-  "reasons": {{"hook": "...", "payoff": "...", "standalone": "...", "emotion": "...", "reach": "..."{rules_reason}}}}}]
+  "reasons": {{"hook": "...", "payoff": "...", "standalone": "...", "emotion": "...", "reach": "..."{rules_reason}}},
+  "keep": true, "doubt": "..."{rules_fit}}}]
 
 CANDIDATES (video length {dur}):
 """
@@ -121,7 +125,9 @@ def final_prompt(candidates: str, duration: str, n: int, min_len: int, max_len: 
                         rules_strict=("\nThe campaign rules come first: a clip that does not clearly deliver what they ask"
                                       " (topic, message, brand, people) gets rules 0-3, and you choose it only if"
                                       " no candidate that fits is left.") if r else "",
-                        rules_eg=', "rules": 8' if r else "", rules_reason=', "rules": "..."' if r else "") + candidates
+                        rules_eg=', "rules": 8' if r else "", rules_reason=', "rules": "..."' if r else "",
+                        rules_drop=", or it misses what the campaign rules ask" if r else "",
+                        rules_fit=', "fits_rules": true' if r else "") + candidates
 
 
 def critic_prompt(clips: str, guidance: str = "") -> str:
