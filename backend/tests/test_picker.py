@@ -81,7 +81,7 @@ def test_parse_heatmap_normalises():
 def test_collect_caches_and_survives_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(signals, "youtube_heatmap", lambda url: (_ for _ in ()).throw(RuntimeError("offline")))
     sig = signals.collect(tmp_path, None, "https://youtu.be/x", 30)
-    assert sig["sources"] == [] and (tmp_path / "signals.json").exists()
+    assert sig["sources"] == [] and not (tmp_path / "signals.json").exists()  # no video: retried later
 
 
 # ----------------------------------------------------------------- the passes
@@ -269,3 +269,27 @@ def test_rules_weigh_heavily_in_the_score():
     good = {"hook": 9, "payoff": 9, "standalone": 9, "emotion": 9, "reach": 9}
     assert picker.score_of({**good, "rules": 2}, rules=True) < 70 < picker.score_of({**good, "rules": 9}, rules=True)
     assert "rules come first" in picker.final_prompt("x", "1:00", 3, 10, 60, guidance="Mention diamonds")
+
+
+def test_no_edge_after_dangling_words_or_commas():
+    words = [{"w": w, "s": i * 1.0, "e": i * 1.0 + 0.4} for i, w in enumerate("just him like with his".split())]
+    words += [{"w": "Yo,", "s": 5.0, "e": 5.4}, {"w": "okay", "s": 6.5, "e": 6.9}]
+    assert not picker._edge_after(words, 4)   # "his" + 0.6 s pause: hesitation, not an end
+    assert picker._edge_after(words, 0)       # "just" + 0.6 s pause: fine
+    assert picker._edge_after(words, 5)       # "Yo," + 1.1 s pause: long enough
+
+
+def test_critic_off_brief_caps_the_score():
+    inner = _fake_ask([])
+
+    def ask(prompt, settings, log=None, parse=lambda r: r, tier=None):
+        if prompt.startswith("You are a harsh critic"):
+            assert "fits_rules" in prompt
+            return parse(json.dumps([{"id": 1, "keep": True, "fits_rules": False, "reason": "no brand link"},
+                                     {"id": 2, "keep": True, "fits_rules": True, "reason": "ok"}])), "fake"
+        return inner(prompt, settings, log, parse, tier)
+    picks, _p, _r = picker.pick(_segs(STORY), 40, {}, n=2, min_len=3, max_len=40, guidance="Mention the bank",
+                                ask=ask)
+    lost = next(p for p in picks if p["title"] == "He lost it all")
+    assert lost["scorecard"]["marks"]["rules"] == 3 and lost["score"] <= 55
+    assert picks[-1]["title"] == "He lost it all" or picks[0]["score"] >= lost["score"]
