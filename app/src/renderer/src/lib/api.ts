@@ -50,6 +50,9 @@ export interface CampaignRules {
   logo_position: LogoPos
   logo_scale: number
   logo_opacity: number
+  /** logo centre as 0-1 of the frame, set by dragging (null = logo_position corner) */
+  logo_x?: number | null
+  logo_y?: number | null
   required_mentions: string[]
   hashtags: string[]
   banned: string[]
@@ -260,7 +263,7 @@ export interface ClipLook {
   mode: LayoutMode
   show_captions: boolean
   show_title: boolean
-  logo: { pos: LogoPos; scale: number; opacity: number } | null
+  logo: { pos: LogoPos; scale: number; opacity: number; x?: number | null; y?: number | null } | null
   /** the campaign's text watermark (rules), burned on every clip */
   watermark?: { text: string; opacity: number; size: number; pos: 'bottom' | 'top' } | null
   /** the background music file this clip uses (style.music resolved, "random" picks one per clip) */
@@ -348,6 +351,7 @@ export class Api {
   setLogo = (id: number, path: string) =>
     this.req<Campaign>(`/campaigns/${id}/logo`, { method: 'POST', body: JSON.stringify({ path }) })
   removeLogo = (id: number) => this.req<Campaign>(`/campaigns/${id}/logo`, { method: 'DELETE' })
+  campaignFrameUrl = (id: number) => `${this.base}/campaigns/${id}/frame`
   logoUrl = (id: number, v?: number) => `${this.base}/campaigns/${id}/logo${v ? `?v=${v}` : ''}`
   cancel = (id: number) => this.req(`/jobs/${id}/cancel`, { method: 'POST' })
   retry = (id: number) => this.req(`/jobs/${id}/retry`, { method: 'POST' })

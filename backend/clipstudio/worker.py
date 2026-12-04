@@ -522,7 +522,8 @@ class JobQueue:
                 "source_height": (self.framing_size(job) or (0, 0))[1],
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
                 "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
-                "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity}
+                "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity,
+                          "x": render.logo_x, "y": render.logo_y}
                          if render.logo else None),
                 "watermark": ({"text": render.watermark, "opacity": render.watermark_opacity,
                                "size": render.watermark_size, "pos": render.watermark_pos}

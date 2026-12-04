@@ -28,6 +28,8 @@ DEFAULT_RULES: dict = {
     "logo_position": "tr",
     "logo_scale": 0.12,       # fraction of the 1080 px frame width
     "logo_opacity": 1.0,
+    "logo_x": None,           # logo centre as 0-1 of the frame width, set by dragging (None = logo_position)
+    "logo_y": None,           # logo centre as 0-1 of the frame height
     "required_mentions": [],  # @handles, brand names, links that must appear
     "hashtags": [],
     "banned": [],             # words / topics / content that must not appear
@@ -162,6 +164,11 @@ def normalize_rules(d: dict | None) -> dict:
         out["logo_scale"] = max(0.03, min(0.6, float(d.get("logo_scale") or 0.12)))
     except (TypeError, ValueError):
         out["logo_scale"] = 0.12
+    for k in ("logo_x", "logo_y"):
+        try:
+            out[k] = None if d.get(k) is None else round(max(0.0, min(1.0, float(d[k]))), 4)
+        except (TypeError, ValueError):
+            out[k] = None
     try:
         op = d.get("logo_opacity")
         out["logo_opacity"] = max(0.1, min(1.0, float(1.0 if op is None else op)))
@@ -316,5 +323,5 @@ def apply_campaign(opts: dict, render: dict, campaign: dict | None,
     logo = campaign.get("logo_path")
     if logo and Path(logo).exists():
         render.update(logo=str(logo), logo_pos=rules["logo_position"], logo_scale=rules["logo_scale"],
-                      logo_opacity=rules["logo_opacity"])
+                      logo_opacity=rules["logo_opacity"], logo_x=rules.get("logo_x"), logo_y=rules.get("logo_y"))
     return opts, render, guidance_for_prompt(rules)

@@ -741,6 +741,30 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
         db.update_campaign(cid, logo_path=None)
         return _campaign_changed(cid)
 
+    @app.get("/campaigns/{cid}/frame")
+    def campaign_frame(cid: int):
+        """A plain 9:16 frame from one of the campaign's videos (no logo burned in), so the logo
+        can be placed on a real picture. 404 when the campaign has no video yet."""
+        import subprocess
+        jobs = [j for j in db.jobs() if j.get("campaign_id") == cid and j.get("workdir")]
+        for j in sorted(jobs, key=lambda j: -j["id"]):
+            src = next(Path(j["workdir"]).glob("source.*"), None)
+            if not src:
+                continue
+            clips = db.clips(j["id"])
+            t = (clips[0]["start"] + 2) if clips else min(30.0, (j.get("duration") or 4) / 2)
+            out = home / "frames" / f"campaign_{cid}_{j['id']}.jpg"
+            if not out.exists():
+                out.parent.mkdir(exist_ok=True)
+                r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
+                                    "-frames:v", "1", "-vf",
+                                    "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=540:960", "-q:v", "4", str(out)],
+                                   capture_output=True, timeout=60)
+                if r.returncode != 0 or not out.exists():
+                    continue
+            return FileResponse(out, media_type="image/jpeg")
+        raise HTTPException(404, "no video in this campaign yet")
+
     @app.get("/campaigns/{cid}/logo")
     def get_logo(cid: int):
         c = _campaign(cid)

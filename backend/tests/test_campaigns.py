@@ -137,3 +137,18 @@ def test_job_in_campaign_uses_rules_scores_and_logo(tmp_path, sample_video, monk
         assert not workdir.exists() and not logo.exists() and sample_video.exists()
         assert client.get(f"/jobs/{jid}").status_code == 404
         assert client.get("/campaigns").json() == []
+
+
+def test_campaign_frame_for_logo_placement(tmp_path, sample_video):
+    app = api.create_app(home=tmp_path / "home", start_queue=False)
+    with TestClient(app) as client:
+        cid = client.post("/campaigns", json={"name": "B"}).json()["id"]
+        assert client.get(f"/campaigns/{cid}/frame").status_code == 404
+        work = tmp_path / "job"
+        work.mkdir()
+        (work / "source.mp4").write_bytes(sample_video.read_bytes())
+        db = app.state.db
+        jid = db.add_job(str(sample_video), {}, campaign_id=cid)
+        db.update_job(jid, workdir=str(work), duration=12.0, status="done")
+        r = client.get(f"/campaigns/{cid}/frame")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and len(r.content) > 1000
