@@ -245,3 +245,27 @@ def test_snap_drops_trailing_filler():
     words = picker.all_words(_segs("Nobody tells you this about money um."))
     _s, e, _q = picker.snap(words, 0, 10, "Nobody tells you", "money um.", 1, 30)
     assert picker.clip_text(words, 0, e).endswith("money")
+
+
+def test_in_video_signals_work_without_any_platform_data():
+    # a local campaign file: no replay, no chat, only audio + transcript words
+    words = [{"w": "word", "s": i * 0.5, "e": i * 0.5 + 0.4} for i in range(40)]            # 0-20 s, 2 w/s
+    words += [{"w": "haha", "s": 30.0, "e": 30.4}]                                          # laughter written down
+    words += [{"w": "go", "s": 60 + i * 0.2, "e": 60 + i * 0.2 + 0.15} for i in range(25)]  # 60-65 s, 5 w/s
+    words += [{"w": "word", "s": 66 + i * 0.5, "e": 66.4 + i * 0.5} for i in range(60)]     # back to normal
+    loud = [-30.0] * 120
+    loud[22] = loud[23] = -12.0   # loud with nobody talking = laughing / cheering
+    sig = Signals({"loud": loud}, 120, words)
+    assert sig.has["react"] and sig.has["laugh"] and sig.has["fast"]
+    assert "laugh/cheer" in sig.tag(19, 21)      # the line right before the reaction
+    assert "laughing" in sig.tag(30, 31)
+    assert "fast talk" in sig.tag(61, 64)
+    assert sig.tag(5, 8) == ""
+    assert {t for t, _ in sig.hotspots(0, 120)} >= {22.0, 61.0}
+    assert sig.window(19, 25)["react"] == 1.0
+
+
+def test_rules_weigh_heavily_in_the_score():
+    good = {"hook": 9, "payoff": 9, "standalone": 9, "emotion": 9, "reach": 9}
+    assert picker.score_of({**good, "rules": 2}, rules=True) < 70 < picker.score_of({**good, "rules": 9}, rules=True)
+    assert "rules come first" in picker.final_prompt("x", "1:00", 3, 10, 60, guidance="Mention diamonds")

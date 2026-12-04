@@ -37,8 +37,10 @@ GOOD_CLIP = """What makes a clip go far:
 - EMOTION: funny, shocking, heated, inspiring, relatable or controversial beats calm and informative.
 - REACH: a topic many people care about (money, relationships, drama, fame, life advice, a famous
   name, a universal feeling) beats inside jokes or niche details only fans get.
-Lines ending with <<...>> are where real viewers reacted: "replayed N%" = YouTube viewers rewatched
-it, "chat xN" = live chat went N times faster than normal, "loud" = shouting / laughing / hype.
+Lines ending with <<...>> are where something happened: "replayed N%" = YouTube viewers rewatched
+it, "chat xN" = live chat went N times faster than normal, "laugh/cheer" = laughing, cheering or
+screaming right after the line, "laughing" = laughter in the transcript, "loud" = shouting / hype,
+"fast talk" = someone suddenly talking much faster (excited, heated).
 They are strong hints, not orders: a hot line still needs a hook and a payoff around it."""
 
 SCAN = """You are scouting a long video for short-form clips (TikTok / Reels / Shorts).
@@ -46,6 +48,7 @@ Below is ONE part of its transcript ({part}). Find the {k} most promising moment
 
 {good}
 - Each moment {min_len}-{max_len} seconds, inside this part, no overlaps with each other.
+- If campaign rules are given below, only moments that deliver what they ask count.
 {avoid}{hot}{guidance}{taste}
 Reply with ONLY a JSON array, nothing else:
 [{{"start": 83.2, "end": 121.5, "hook": "the opening line", "why": "short reason", "potential": 74}}]
@@ -65,7 +68,7 @@ For each chosen clip set EXACT boundaries inside its excerpt:
 - "end_quote": the last 4-8 words of the clip, copied exactly: the END of the payoff sentence, so it
   never stops mid-sentence.
 - Also give "start" / "end" in seconds. Length {min_len}-{max_len} s. Chosen clips must not overlap.
-Mark each clip 0-10 on: hook, payoff, standalone, emotion, reach{rules_key}. Be strict: 9-10 is rare.
+Mark each clip 0-10 on: hook, payoff, standalone, emotion, reach{rules_key}. Be strict: 9-10 is rare.{rules_strict}
 Give a short reason (max 12 words) for each mark.
 "title" = a 3-7 word on-screen hook in the video's language. "why" = one sentence on why it works.
 
@@ -115,6 +118,9 @@ def final_prompt(candidates: str, duration: str, n: int, min_len: int, max_len: 
     return FINAL.format(n=n, good=GOOD_CLIP, guidance=_guidance(guidance), taste=taste,
                         min_len=min_len, max_len=max_len, dur=duration,
                         rules_key=", rules (fits the campaign rules above)" if r else "",
+                        rules_strict=("\nThe campaign rules come first: a clip that does not clearly deliver what they ask"
+                                      " (topic, message, brand, people) gets rules 0-3, and you choose it only if"
+                                      " no candidate that fits is left.") if r else "",
                         rules_eg=', "rules": 8' if r else "", rules_reason=', "rules": "..."' if r else "") + candidates
 
 
