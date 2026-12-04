@@ -275,7 +275,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, clipId])
 
-  // keyboard: A approve, R reject, ← → previous/next, Ctrl+Z undo
+  // keyboard: A approve, R reject, Shift+← → previous/next, Ctrl+Z undo (Space and ← → belong to the preview)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -285,8 +285,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
       if ((e.target as HTMLElement)?.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key === 'a' && clip?.status === 'ready') review('approve')
       else if (e.key === 'r' && clip?.status === 'ready') review('reject')
-      else if (e.key === 'ArrowRight') go(1)
-      else if (e.key === 'ArrowLeft') go(-1)
+      else if (e.key === 'ArrowRight' && e.shiftKey) go(1)
+      else if (e.key === 'ArrowLeft' && e.shiftKey) go(-1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -299,6 +299,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const [framingBusy, setFramingBusy] = useState(false)
   const [pickFace, setPickFace] = useState(false)
   const [previewTime, setPreviewTime] = useState(0)
+  const seekPreview = useRef<((t: number) => void) | null>(null)
   const subjectKey = JSON.stringify(doc?.layout.subject ?? null)
   const range = doc ? `${Math.floor(doc.start)}:${Math.ceil(doc.end)}` : ''
   const framingFor = useRef<{ f: Framing | null; subject: string }>({ f: null, subject: 'null' })
@@ -368,9 +369,9 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
         <div className="min-w-0 flex-1">
           <div className="truncate font-display text-lg font-bold leading-tight">{doc?.title || clip?.title || 'Untitled clip'}</div>
           <div className="flex items-center gap-1 text-xs text-dim">
-            <button disabled={pos <= 0} onClick={() => go(-1)} title="Previous clip (←)" aria-label="Previous clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronLeft size={14} /></button>
+            <button disabled={pos <= 0} onClick={() => go(-1)} title="Previous clip (Shift+←)" aria-label="Previous clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronLeft size={14} /></button>
             <span className="tabular-nums">Clip {pos + 1} of {list.length}</span>
-            <button disabled={pos < 0 || pos >= list.length - 1} onClick={() => go(1)} title="Next clip (→)" aria-label="Next clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronRight size={14} /></button>
+            <button disabled={pos < 0 || pos >= list.length - 1} onClick={() => go(1)} title="Next clip (Shift+→)" aria-label="Next clip" className="rounded-full p-0.5 hover:text-ink disabled:opacity-30 cursor-pointer"><ChevronRight size={14} /></button>
             <span className="truncate">· {job?.title || job?.source}</span>
           </div>
         </div>
@@ -480,7 +481,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                       <Button size="sm" disabled={!!busy} onClick={() => act('render', async () => { await save(); await api.editClip(clipId, { render: true }) })}>Try again</Button>
                     </div>
                   )}
-                  <p className="border-t border-line pt-4 text-[11px] text-muted">Trim with the bar under the preview. Shortcuts: A approve · R reject · ← → previous / next · Ctrl+Z undo</p>
+                  <p className="border-t border-line pt-4 text-[11px] text-muted">Trim with the bar under the preview. Shortcuts: Space play / pause · ← → jump 2 s · Shift+← → previous / next clip · A approve · R reject · Ctrl+Z undo</p>
                 </>}
                 {tab === 'style' && <>
                   <StylePanel style={doc.style} onChange={changeStyle} presets={presets} fonts={fonts} />
@@ -501,6 +502,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     {busy === 'clean' ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />} Fix captions with AI
                   </Button>
                   <CaptionsPanel lines={doc.lines} onChange={(l) => change({ lines: l })} edited={look.edited}
+                    onSeek={(t) => seekPreview.current?.(t)}
                     onReset={() => act('reset-captions', async () => { await save(); await api.editClip(clipId, { reset_captions: true }); await reloadLook() })} />
                 </>}
                 {tab === 'layout' && job && (
@@ -535,7 +537,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
-                  framing={framing} pickFace={pickFace && tab === 'layout'} onTime={setPreviewTime} motion={motion}
+                  framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview}
+                  onTime={tab === 'layout' || tab === 'motion' ? setPreviewTime : undefined}
                   onLayout={tab === 'images' ? undefined : (l) => {
                     change({ layout: l }, 'reframe')
                     if (pickFace && l.subject) { setPickFace(false); toast('Following that person.') }
@@ -567,7 +570,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
               </div>
             )}
             <div className="rounded-3xl bg-panel p-5 text-[12px] leading-relaxed text-dim">
-              <span className="text-muted">Shortcuts</span><br />A approve · R reject<br />← → previous / next<br />Ctrl+Z undo
+              <span className="text-muted">Shortcuts</span><br />Space play / pause · ← → jump 2 s<br />Shift+← → previous / next clip<br />A approve · R reject · Ctrl+Z undo
             </div>
           </aside>
         </div>

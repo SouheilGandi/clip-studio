@@ -106,6 +106,14 @@ function srcOf(v: HTMLVideoElement, framing: Framing | null): Src {
   return framing ? { W: framing.W, H: framing.H, bars: framing.bars } : { W: v.videoWidth, H: v.videoHeight, bars: { x: 0, y: 0, w: 1, h: 1 } }
 }
 
+let blurBuf: HTMLCanvasElement | null = null
+function blurCanvas(w: number, h: number) {
+  if (!blurBuf) blurBuf = document.createElement('canvas')
+  if (blurBuf.width !== w) blurBuf.width = w
+  if (blurBuf.height !== h) blurBuf.height = h
+  return blurBuf
+}
+
 /** Draws one frame of the layout onto the canvas, exactly like the export (engine.layout_filter). */
 function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: ClipLayout, framing: Framing | null, t: number) {
   const vw = v.videoWidth, vh = v.videoHeight
@@ -130,11 +138,18 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
     const k = W / OUT_W
     const bg = layout.bg ?? 'blur'
     if (bg === 'blur') {
+      // blur by drawing tiny and scaling up: a canvas blur filter on every frame was the
+      // slowest part of the preview
       const sc = Math.max(W / (b.w * vw), H / (b.h * vh))
       const dw = b.w * vw * sc, dh = b.h * vh * sc
-      ctx.filter = `blur(${Math.round(W / 40)}px) brightness(0.9) saturate(1.15)`
-      ctx.drawImage(v, b.x * vw, b.y * vh, b.w * vw, b.h * vh, (W - dw) / 2 - 20, (H - dh) / 2 - 20, dw + 40, dh + 40)
-      ctx.filter = 'none'
+      const small = blurCanvas(Math.max(8, Math.round(W / 24)), Math.max(8, Math.round(H / 24)))
+      const sctx = small.getContext('2d')!
+      sctx.imageSmoothingEnabled = true
+      sctx.drawImage(v, b.x * vw, b.y * vh, b.w * vw, b.h * vh, 0, 0, small.width, small.height)
+      ctx.imageSmoothingEnabled = true
+      ctx.drawImage(small, (W - dw) / 2 - 20, (H - dh) / 2 - 20, dw + 40, dh + 40)
+      ctx.fillStyle = 'rgba(0,0,0,0.12)'
+      ctx.fillRect(0, 0, W, H)
     } else {
       ctx.fillStyle = bg === 'color' ? (layout.bg_color ?? '#101014') : '#000'
       ctx.fillRect(0, 0, W, H)
@@ -187,7 +202,7 @@ export function splitHook(title: string) {
 }
 
 export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef }: {
   api: Api; jobId: number; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -199,6 +214,8 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   onTime?: (t: number) => void
   /** zoom punches, sound effects and music, played live */
   motion?: MotionPreview
+  /** set to a function that moves the playhead (source seconds), e.g. for caption clicks */
+  seekRef?: React.MutableRefObject<((t: number) => void) | null>
 }) {
   const cutsRef = useRef(cuts)
   cutsRef.current = cuts
@@ -218,15 +235,65 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const onTimeRef = useRef(onTime)
   onTimeRef.current = onTime
   const lastTime = useRef(0)
-  useMotionSound(api, video, motion, s0, s1, cuts, look.words ?? [])
+
+  // The editor plays a light 720p copy of the clip's range (+ padding), not the original
+  // download (often 4K and hours long): decoding that 60 times a second made the screen lag and
+  // the sound drift. Times in the copy start at `from`, so every read/seek goes through base.
+  const [proxy, setProxy] = useState<{ job: number; url: string; from: number; to: number } | null>(null)
+  const prox = proxy && proxy.job === jobId ? proxy : null
+  const base = useRef(0)
+  base.current = prox ? prox.from : 0
+  const now = () => (video.current ? video.current.currentTime + base.current : s0)
+  const seek = (time: number) => {
+    const v = video.current
+    if (v) v.currentTime = Math.max(0, time - base.current)
+  }
+  const resume = useRef<{ t: number; play: boolean } | null>(null)
+  // the original is only played if the copy can't be made (or takes over 15 s the first time)
+  const [fallbackJob, setFallbackJob] = useState<number | null>(null)
+  const useOriginal = !prox && fallbackJob === jobId
+  useEffect(() => {
+    if (prox) return
+    const id = setTimeout(() => setFallbackJob(jobId), 15000)
+    return () => clearTimeout(id)
+  }, [jobId, !!prox]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (prox && prox.from <= Math.max(0, s0 - 0.5) && prox.to >= s1 - 0.05) return
+    let gone = false
+    const id = setTimeout(() => {
+      api.previewRange(jobId, s0, s1).then((p) => {
+        if (gone) return
+        const v = video.current
+        resume.current = { t: now(), play: !!v && !v.paused }
+        setProxy({ job: jobId, ...p })
+      }).catch(() => setFallbackJob(jobId))
+    }, prox ? 700 : 0) // while trimming, wait until the handle rests
+    return () => { gone = true; clearTimeout(id) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId, s0, s1, prox?.url])
+  const onLoaded = () => {
+    const r = resume.current
+    resume.current = null
+    const at = r ? Math.min(Math.max(r.t, s0), s1) : s0
+    seek(at); setT(at)
+    if (r?.play) video.current?.play().catch(() => {})
+  }
+
+  useMotionSound(api, video, base, motion, s0, s1, cuts, look.words ?? [])
 
   // keep the video inside the clip range
   useEffect(() => {
-    const v = video.current
-    if (!v) return
-    v.currentTime = s0
+    if (!video.current) return
+    seek(s0)
     setT(s0)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s0, jobId])
+
+  // redraw only when the frame or the look changed (it redrew the same paused frame 60x a second)
+  const drawn = useRef(-1)
+  const dirty = useRef(true)
+  dirty.current = true
+  const shownT = useRef(-1)
 
   useEffect(() => {
     let raf = 0
@@ -234,36 +301,44 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
       const v = video.current
       const c = canvas.current
       if (v && c && v.readyState >= 2) {
-        const ctx = c.getContext('2d')!
-        ctx.imageSmoothingQuality = 'high'
-        const { layout: lay, framing: fr, pickFace: pick } = live.current
-        drawLayout(ctx, v, lay, fr, v.currentTime)
-        const spec = specAt(lay, fr, v.currentTime)
-        if (pick && ['face', 'center', 'action'].includes(spec.mode)) {
-          // outline every face in view, so one can be clicked
-          const [x, y, w, h] = fillWindow(srcOf(v, fr), spec, fr, v.currentTime)
-          ctx.lineWidth = Math.max(2, c.width / 180)
-          ctx.strokeStyle = '#FFE500'
-          for (const [fx, fy, fw, fh] of facesAt(fr, v.currentTime)) {
-            ctx.strokeRect(((fx - x) / w) * c.width, ((fy - y) / h) * c.height, (fw / w) * c.width, (fh / h) * c.height)
+        let tt = v.currentTime + base.current
+        if (tt >= s1) { seek(s0); tt = s0 }
+        // skip what the export will cut (pauses, filler words)
+        const cut = cutsRef.current.find(([a, b]) => tt >= a && tt < b - 0.02)
+        if (cut) { seek(cut[1]); tt = cut[1] }
+        if (tt !== drawn.current || dirty.current) {
+          drawn.current = tt
+          dirty.current = false
+          const ctx = c.getContext('2d')!
+          ctx.imageSmoothingQuality = 'high'
+          const { layout: lay, framing: fr, pickFace: pick } = live.current
+          drawLayout(ctx, v, lay, fr, tt)
+          const spec = specAt(lay, fr, tt)
+          if (pick && ['face', 'center', 'action'].includes(spec.mode)) {
+            // outline every face in view, so one can be clicked
+            const [x, y, w, h] = fillWindow(srcOf(v, fr), spec, fr, tt)
+            ctx.lineWidth = Math.max(2, c.width / 180)
+            ctx.strokeStyle = '#FFE500'
+            for (const [fx, fy, fw, fh] of facesAt(fr, tt)) {
+              ctx.strokeRect(((fx - x) / w) * c.width, ((fy - y) / h) * c.height, (fw / w) * c.width, (fh / h) * c.height)
+            }
           }
         }
-        if (v.currentTime >= s1) {
-          v.currentTime = s0
+        // captions, title and progress follow at 20 updates a second, enough for word highlights
+        if (Math.abs(tt - shownT.current) >= 0.05 || (v.paused && tt !== shownT.current)) {
+          shownT.current = tt
+          setT(tt)
         }
-        // skip what the export will cut (pauses, filler words)
-        const cut = cutsRef.current.find(([a, b]) => v.currentTime >= a && v.currentTime < b - 0.02)
-        if (cut) v.currentTime = cut[1]
-        setT(v.currentTime)
-        if (onTimeRef.current && Math.abs(v.currentTime - lastTime.current) > 0.25) {
-          lastTime.current = v.currentTime
-          onTimeRef.current(v.currentTime)
+        if (onTimeRef.current && Math.abs(tt - lastTime.current) > 0.25) {
+          lastTime.current = tt
+          onTimeRef.current(tt)
         }
       }
       raf = requestAnimationFrame(draw)
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s0, s1])
 
   // ------------------------------------------------------------ reframing with the mouse
@@ -275,13 +350,13 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const specNow = (): Spec | null => {
     const v = video.current
     if (!v || !v.videoWidth) return null
-    return specAt(live.current.layout, live.current.framing, v.currentTime)
+    return specAt(live.current.layout, live.current.framing, now())
   }
   const fillNow = (): Win | null => {
     const v = video.current
     const spec = specNow()
     if (!v || !spec) return null
-    return fillWindow(srcOf(v, live.current.framing), spec, live.current.framing, v.currentTime)
+    return fillWindow(srcOf(v, live.current.framing), spec, live.current.framing, now())
   }
   /** Store a framing: per shot when the shot is followed / Auto, else for the whole clip. */
   const withFrame = (lay: ClipLayout, spec: Spec, frame: Frame): ClipLayout => {
@@ -379,7 +454,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
       const shots = { ...(lay.shots ?? {}) }
       if (spec.shot && shots[spec.shot.id]) shots[spec.shot.id] = { ...shots[spec.shot.id], frame: undefined, mode: spec.mode === 'face' ? undefined : 'face' }
       else if (spec.shot && spec.mode !== 'face') shots[spec.shot.id] = { mode: 'face' }
-      onLayout({ ...lay, mode: lay.mode === 'auto' ? 'auto' : 'face', frame: null, shots, subject: { t: v.currentTime, x, y } })
+      onLayout({ ...lay, mode: lay.mode === 'auto' ? 'auto' : 'face', frame: null, shots, subject: { t: now(), x, y } })
       return
     }
     toggle()
@@ -389,12 +464,37 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
     const v = video.current
     if (!v) return
     if (v.paused) {
-      if (v.currentTime < s0 || v.currentTime >= s1) v.currentTime = s0
-      v.play(); setPlaying(true)
+      const at = now()
+      if (at < s0 || at >= s1) seek(s0)
+      v.play().catch(() => {}); setPlaying(true)
     } else {
       v.pause(); setPlaying(false)
     }
   }
+
+  // Space plays / pauses, arrows jump 2 s (not while typing); captions can move the playhead
+  const keys = useRef({ toggle, seek, s0, s1 })
+  keys.current = { toggle, seek, s0, s1 }
+  useEffect(() => {
+    const jump = (x: number) => {
+      const k = keys.current
+      const at = Math.min(Math.max(x, k.s0), k.s1 - 0.05)
+      k.seek(at); setT(at)
+    }
+    if (seekRef) seekRef.current = jump
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !el) return
+      if (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName)) return
+      const v = video.current
+      if (!v) return
+      if (e.code === 'Space') { e.preventDefault(); keys.current.toggle() }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); jump(v.currentTime + base.current - 2) }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); jump(v.currentTime + base.current + 2) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey); if (seekRef) seekRef.current = null }
+  }, [seekRef])
 
   const line = look.show_captions ? captions.find((c) => t >= c.s && t < c.e + 0.15) : undefined
   const words = line ? wordsOf(line).filter((w) => !(style.cut_fillers && isFiller(w.w))) : []
@@ -427,7 +527,9 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   return (
     <div style={{ width }} className="select-none">
       <div className="relative overflow-hidden rounded-xl border border-line bg-black" style={{ width, height }}>
-        <video ref={video} src={api.sourceUrl(jobId)} className="hidden" preload="auto" muted={false}
+        {/* kept in the page (not display:none) so the browser keeps decoding frames in step with the sound */}
+        <video ref={video} src={prox ? api.fileUrl(prox.url) : useOriginal ? api.sourceUrl(jobId) : undefined} preload="auto" muted={false}
+          className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" playsInline onLoadedMetadata={onLoaded}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
           style={motion && motion.mode !== 'off' ? { transform: `scale(${zoomAt(motion.mode, motion.punches, t)})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` } : undefined}
@@ -497,6 +599,13 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
             width: `${Math.min(100, Math.max(0, ((t - s0) / (s1 - s0)) * 100))}%`, background: style.progress_color
           }} />
         )}
+        {!prox && !useOriginal && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <span className="flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] text-white">
+              <Loader2 size={11} className="animate-spin" /> Preparing a smooth preview…
+            </span>
+          </div>
+        )}
         {!playing && !onOverlays && !pickFace && (
           <button onClick={toggle} className={cn('absolute inset-0 grid place-items-center bg-black/10 cursor-pointer', onLayout && 'pointer-events-none')}>
             <span className="grid h-11 w-11 place-items-center rounded-full bg-black/60"><Play size={18} className="text-white" /></span>
@@ -504,12 +613,43 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
         )}
       </div>
       <div className="mt-1.5 flex items-center gap-2 text-[11px] text-muted">
-        <button onClick={toggle} className="cursor-pointer hover:text-ink">{playing ? <Pause size={13} /> : <Play size={13} />}</button>
-        <div className="h-1 flex-1 overflow-hidden rounded-full bg-panel-2">
-          <div className="h-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, ((t - s0) / (s1 - s0)) * 100))}%` }} />
-        </div>
-        <span className="tabular-nums">{fmtTime(Math.max(0, t - s0))}</span>
+        <button onClick={toggle} className="cursor-pointer hover:text-ink" title="Play / pause (Space)">{playing ? <Pause size={13} /> : <Play size={13} />}</button>
+        <Scrubber value={t} min={s0} max={s1} onSeek={(x) => { seek(x); setT(x) }} />
+        <span className="tabular-nums">{fmtTime(Math.max(0, t - s0))} / {fmtTime(s1 - s0)}</span>
       </div>
+    </div>
+  )
+}
+
+/** Click or drag anywhere on the bar to move the playhead. */
+function Scrubber({ value, min, max, onSeek }: { value: number; min: number; max: number; onSeek: (t: number) => void }) {
+  const bar = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const span = Math.max(0.01, max - min)
+  const at = (clientX: number) => {
+    const r = bar.current!.getBoundingClientRect()
+    return min + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * span
+  }
+  const down = (e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    onSeek(at(e.clientX))
+    const move = (ev: PointerEvent) => onSeek(at(ev.clientX))
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const pct = Math.min(100, Math.max(0, ((value - min) / span) * 100))
+  return (
+    <div ref={bar} onPointerDown={down} onPointerMove={(e) => setHover(at(e.clientX))} onPointerLeave={() => setHover(null)}
+      className="group relative h-5 flex-1 cursor-pointer touch-none" title="Click or drag to jump · ← → jump 2 s">
+      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-panel-2 transition-[height] group-hover:h-1.5" />
+      <div className="absolute left-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent transition-[height] group-hover:h-1.5" style={{ width: `${pct}%` }} />
+      <div className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-accent shadow" style={{ left: `${pct}%` }} />
+      {hover != null && (
+        <div className="pointer-events-none absolute -top-5 -translate-x-1/2 rounded bg-black/80 px-1 py-0.5 text-[10px] tabular-nums text-white"
+          style={{ left: `${((hover - min) / span) * 100}%` }}>{fmtTime(hover - min)}</div>
+      )}
     </div>
   )
 }
@@ -1152,7 +1292,7 @@ export interface MotionPreview {
 }
 
 /** Plays the sound effects and the music along with the preview video. */
-function useMotionSound(api: Api, video: React.RefObject<HTMLVideoElement | null>, m: MotionPreview | undefined,
+function useMotionSound(api: Api, video: React.RefObject<HTMLVideoElement | null>, base: React.RefObject<number>, m: MotionPreview | undefined,
   s0: number, s1: number, cuts: [number, number][], words: { s: number; e: number }[]) {
   const music = useRef<HTMLAudioElement | null>(null)
   const live = useRef({ m, cuts, words })
@@ -1174,7 +1314,7 @@ function useMotionSound(api: Api, video: React.RefObject<HTMLVideoElement | null
       const now = performance.now(), dt = (now - prevNow) / 1000
       prevNow = now
       if (v && mm) {
-        const t = v.currentTime
+        const t = v.currentTime + (base.current ?? 0)
         const playing = !v.paused
         // a sound effect for each punch the playhead just passed (not on a jump)
         if (playing && fx && mm.sfx !== 'off' && mm.mode !== 'off' && last >= 0 && t > last && t - last < 0.5) {
@@ -1208,7 +1348,7 @@ function useMotionSound(api: Api, video: React.RefObject<HTMLVideoElement | null
     }
     raf = requestAnimationFrame(tick)
     return () => { cancelAnimationFrame(raf); music.current?.pause() }
-  }, [video, fx, s0, s1])
+  }, [video, base, fx, s0, s1])
 }
 
 const ZOOM_LABEL: Record<MotionMode, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }

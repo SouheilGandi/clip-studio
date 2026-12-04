@@ -7,6 +7,7 @@ over the laptop's 6 GB of video memory.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -14,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import engine, motion, reframe
-from . import publish, styles
+from . import preview, publish, styles
 from .campaigns import apply_campaign, normalize_rules, style_defaults
 from . import problems
 from .ai import ask, build_prompt, learn, pick_clips, picker, signals
@@ -855,6 +856,20 @@ class JobQueue:
         except ProviderError as e:
             raise RuntimeError(str(e))
 
+    def _warm_previews(self, jid: int, workdir: Path, src: Path | None, duration: float | None) -> None:
+        """Make the editor's light preview copies in the background, so opening a clip is instant."""
+        if not src or os.environ.get("CLIPSTUDIO_NO_WARM"):
+            return
+        spans = [(c["start"], c["end"]) for c in self.db.clips(jid) if c["status"] in ("ready", "approved")]
+
+        def run():
+            for s, e in spans:
+                try:
+                    preview.make(workdir, src, s, e, duration)
+                except Exception:
+                    pass
+        threading.Thread(target=run, daemon=True, name=f"previews-{jid}").start()
+
     def _pick_more_safe(self, jid: int, count: int) -> None:
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         try:
@@ -1059,3 +1074,4 @@ class JobQueue:
             raise RuntimeError("every clip failed to render")
         msg = f"{len(picks) - failures} clips ready" + (f", {failures} failed" if failures else "")
         self._set(jid, status="done", progress=1, message=msg)
+        self._warm_previews(jid, workdir, src, job.get("duration") or duration)
