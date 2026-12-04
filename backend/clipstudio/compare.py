@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import engine
-from .ai import build_prompt, learn, pick_clips, picker, signals
+from .ai import build_prompt, learn, pick_clips, picker, signals, usage
 from .campaigns import apply_campaign
 from .db import DB
 from .settings import Settings, app_home
@@ -67,9 +67,11 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     log(f"[{job['id']}] classic picker")
     t0 = time.time()
     try:
+        m = usage.Meter()
         classic, prov = pick_clips(build_prompt(engine.transcript_lines(segs), engine.fmt_ts(duration), n, mn, mx,
-                                                guidance=guidance), opts)
+                                                guidance=guidance), {**opts, usage.METER_KEY: m})
         rows, stats = _rows(classic, words)
+        stats["usage"] = m.as_dict()
         lines += [f"### Classic (one prompt, {prov}, {time.time() - t0:.0f}s) · {stats}", "", *rows, ""]
     except Exception as e:
         lines += [f"### Classic failed: {e}", ""]
@@ -81,8 +83,11 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
         sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration,
                               picker.all_words(segs))
         taste = learn.prompt_block(learn.summarize(db.feedback_clips(job.get("campaign_id"), exclude_job=job["id"])))
-        smart, prov, report = picker.pick(segs, duration, opts, n, mn, mx, [], guidance, sig, taste, log)
+        m = usage.Meter()
+        smart, prov, report = picker.pick(segs, duration, {**opts, usage.METER_KEY: m}, n, mn, mx, [], guidance,
+                                          sig, taste, log)
         rows, stats = _rows(smart, words)
+        stats["usage"] = m.as_dict()
         lines += [f"### Smart ({prov}, {time.time() - t0:.0f}s) · {stats}", "",
                   f"signals found: {report.get('signals') or 'none'} · candidates: {report.get('candidates')} · "
                   f"ranking: {report.get('final')} · critic dropped: {report.get('dropped', report.get('critic'))} · "
@@ -93,12 +98,58 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     return "\n".join(lines)
 
 
+def usage_job(db: DB, settings: Settings, job: dict, log=print) -> str:
+    """Smart picking the old way (full Claude Code prompt, Opus ranking, separate critic) and the
+    lean way on the same video, with what each used. The old way here still has the shorter
+    transcript, so the saving shown is a little lower than the real one."""
+    from .ai import claude_code
+    workdir = Path(job["workdir"])
+    segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
+    duration = job.get("duration") or segs[-1]["e"]
+    s = settings.get()
+    opts = {**s, **(job.get("options") or {})}
+    campaign = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+    opts, _render, guidance = apply_campaign(opts, dict(s["render"]), campaign, set(job.get("options") or {}))
+    n, mn, mx = int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"])
+    words = picker.all_words(segs)
+    src = next(workdir.glob("source.*"), None)
+    sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration, words)
+    lines = [f"## {job.get('title') or job['source']} (project {job['id']}, {engine.fmt_ts(duration)})", ""]
+    runs = {"before": {**opts, "claude_final_model": "opus", "claude_scan_effort": "", "claude_final_effort": "",
+                       "claude_effort": "", "critic_pass": True},
+            "after": dict(opts)}
+    got = {}
+    for name, o in runs.items():
+        log(f"[{job['id']}] {name}")
+        claude_code._lean_ok = name == "after"
+        m = usage.Meter()
+        t0 = time.time()
+        try:
+            picks, prov, _rep = picker.pick(segs, duration, {**o, usage.METER_KEY: m}, n, mn, mx, [], guidance, sig,
+                                            "", log)
+            rows, stats = _rows(picks, words)
+            got[name] = m.as_dict()
+            lines += [f"### {name} ({prov}, {time.time() - t0:.0f}s) · {stats} · usage {got[name]}", "", *rows, ""]
+        except Exception as e:
+            lines += [f"### {name} failed: {e}", ""]
+    claude_code._lean_ok = True
+    if "before" in got and "after" in got and got["before"]["cost"]:
+        b, a = got["before"], got["after"]
+        lines.insert(1, f"**Saving: {100 * (1 - a['cost'] / b['cost']):.0f}% of plan usage (API-price measure), "
+                        f"{100 * (1 - a['tokens'] / max(1, b['tokens'])):.0f}% of tokens** "
+                        f"(before ${b['cost']:.2f} / {b['tokens']} tokens / {b['calls']} calls, "
+                        f"after ${a['cost']:.2f} / {a['tokens']} tokens / {a['calls']} calls)")
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> Path:
     home = app_home()
     # work on a copy, so the live database is never migrated or changed by a comparison
     tmp = Path(tempfile.mkdtemp(prefix="clipstudio_compare_"))
     shutil.copy2(home / "clipstudio.db", tmp / "clipstudio.db")
     db, settings = DB(tmp / "clipstudio.db"), Settings(home / "settings.json")
+    measure = "--usage" in argv
+    argv = [a for a in argv if a != "--usage"]
     if argv:
         jobs = [db.job(int(a)) for a in argv]
     else:
@@ -107,9 +158,10 @@ def main(argv: list[str]) -> Path:
     jobs = [j for j in jobs if j and j.get("workdir") and (Path(j["workdir"]) / "transcript.json").exists()]
     if not jobs:
         raise SystemExit("no processed projects with a transcript found")
-    parts = [f"# Classic vs smart clip picking ({time.strftime('%Y-%m-%d %H:%M')})", ""]
+    title = "AI usage before vs after" if measure else "Classic vs smart clip picking"
+    parts = [f"# {title} ({time.strftime('%Y-%m-%d %H:%M')})", ""]
     for j in jobs:
-        parts.append(compare_job(db, settings, j))
+        parts.append(usage_job(db, settings, j) if measure else compare_job(db, settings, j))
     out = home / "compare" / f"compare_{time.strftime('%Y%m%d_%H%M%S')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(parts), encoding="utf-8")

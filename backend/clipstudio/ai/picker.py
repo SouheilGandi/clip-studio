@@ -30,8 +30,8 @@ CHUNK_S = 900          # seconds per scan part
 OVERLAP_S = 60         # parts overlap so a moment on the seam isn't cut in two
 SINGLE_PASS_S = 1200   # videos up to this long are scanned in one part
 SHORTLIST = 20         # candidates wanted across the whole video (at least 4x the clips asked)
-FINAL_MAX = 30         # candidates the final pass gets at most
-CONTEXT_S = 15         # transcript shown around each candidate in the final pass
+FINAL_MAX = 24         # candidates the final pass gets at most (fewer for small asks, see final_max)
+CONTEXT_S = 8          # transcript shown around each candidate in the final pass
 PARALLEL = 3           # scan parts asked at the same time
 PAD_START, PAD_END = 0.12, 0.35
 PAUSE_S = 0.45         # a silence this long between words counts as a sentence edge
@@ -86,7 +86,10 @@ def parse_final(raw: str) -> list[dict]:
         reasons = {k: str(v)[:120] for k, v in (d.get("reasons") or {}).items() if k in MARKS and v}
         item = {"id": cid, "title": str(d.get("title", "")).strip()[:80], "why": str(d.get("why", "")).strip()[:400],
                 "start_quote": str(d.get("start_quote", "")), "end_quote": str(d.get("end_quote", "")),
-                "marks": {k: v for k, v in marks.items() if v is not None}, "reasons": reasons}
+                "marks": {k: v for k, v in marks.items() if v is not None}, "reasons": reasons,
+                # the critic's verdict, asked in the same call (a separate critic call costs as much again)
+                "keep": d.get("keep") is not False, "doubt": str(d.get("doubt") or "")[:160],
+                "fits_rules": d.get("fits_rules") is not False}
         for k in ("start", "end"):
             try:
                 item[k] = to_sec(d[k])
@@ -265,6 +268,11 @@ def _overlaps(a: dict, spans) -> bool:
 
 
 # ----------------------------------------------------------------- the passes
+def final_max(n: int) -> int:
+    """Candidates worth ranking for n clips: enough for spares, not so many that ranking costs a lot."""
+    return min(FINAL_MAX, max(12, 2 * n))
+
+
 def chunks(duration: float) -> list[tuple[float, float]]:
     if duration <= SINGLE_PASS_S:
         return [(0.0, duration)]
@@ -277,7 +285,7 @@ def scan(segs, duration, sig: Signals | None, settings, n, min_len, max_len, avo
          log: Log, cancel, ask=None) -> list[dict]:
     ask = ask or router.ask
     parts = chunks(duration)
-    target = max(SHORTLIST, n * 4)
+    target = max(SHORTLIST, n * 3)
     per = max(3, math.ceil(target / len(parts)))
     dur_txt = fmt_ts(duration)
 
@@ -318,7 +326,7 @@ def scan(segs, duration, sig: Signals | None, settings, n, min_len, max_len, avo
             continue
         if all(_iou(c, o) < 0.5 for o in out):
             out.append(c)
-    return out[:FINAL_MAX]
+    return out[:final_max(n)]
 
 
 def _candidates_text(cands: list[dict], segs, sig) -> str:
@@ -374,7 +382,8 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
             hot = sig.window(s, e) if sig else {}
             chosen.append({"start": s, "end": e, "title": f["title"] or c["hook"][:60], "why": f["why"] or c["why"],
                            "score": score_of(f["marks"], rules, max(hot.values(), default=0)),
-                           "scorecard": _scorecard(f["marks"], f["reasons"], hot), "quoted": quoted})
+                           "scorecard": _scorecard(f["marks"], f["reasons"], hot), "quoted": quoted,
+                           "verdict": (f["keep"], f["doubt"], f["fits_rules"])})
         report["final"] = "ok"
     except Exception as e:
         log(f"ranking failed ({str(e)[:100]}), using the scouts' picks")
@@ -398,12 +407,20 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
         return chosen[:n], provider, report
 
     # critic: weak picks go to the back and are replaced by spares; they are only used when
-    # there aren't enough strong ones (then flagged, so you see the critic's doubt)
-    log("double-checking the picks")
-    try:
-        text = "\n\n".join(f"### Clip {i} ({p['end'] - p['start']:.0f}s): {p['title']}\n"
-                           f"{clip_text(words, p['start'], p['end'])}" for i, p in enumerate(chosen, 1))
-        verdict, _p = ask(critic_prompt(text, guidance), settings, parse=parse_critic, tier="final")
+    # there aren't enough strong ones (then flagged, so you see the critic's doubt).
+    # By default the ranking call already gave the verdict; settings critic_pass=True asks again
+    # in a separate call that sees only each clip's exact words (stricter, costs one more call).
+    verdict: dict[int, tuple[bool, str, bool]] = {i: p["verdict"] for i, p in enumerate(chosen, 1) if "verdict" in p}
+    if settings.get("critic_pass"):
+        log("double-checking the picks")
+        try:
+            text = "\n\n".join(f"### Clip {i} ({p['end'] - p['start']:.0f}s): {p['title']}\n"
+                               f"{clip_text(words, p['start'], p['end'])}" for i, p in enumerate(chosen, 1))
+            verdict, _p = ask(critic_prompt(text, guidance), settings, parse=parse_critic, tier="final")
+        except Exception as e:
+            log(f"double-check skipped ({str(e)[:100]})")
+            report["critic"] = f"failed: {str(e)[:200]}"
+    if verdict:
         good, weak = [], []
         for i, p in enumerate(chosen, 1):
             keep, why, fits = verdict.get(i, (True, "", True))
@@ -421,12 +438,10 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
         report["dropped"] = [p["title"] for p in weak[len(fill):]]
         report["flagged_kept"] = [p["title"] for p in fill]
         chosen = good + fill
-    except Exception as e:
-        log(f"double-check skipped ({str(e)[:100]})")
-        report["critic"] = f"failed: {str(e)[:200]}"
 
     chosen = chosen[:n]
     chosen.sort(key=lambda p: (bool(p["scorecard"].get("flagged")), -(p["score"] if p["score"] is not None else -1)))
     for p in chosen:
         p.pop("quoted", None)
+        p.pop("verdict", None)
     return chosen, provider, report

@@ -29,12 +29,16 @@ def pick_clips(prompt: str, settings: dict, log: Callable[[str], None] = lambda 
 
 
 def for_tier(settings: dict, tier: str | None) -> dict:
-    """Settings with the Claude model of a picking stage: "scan" (fast, many chunks) or
-    "final" (strongest, ranking + critic). Empty setting = the normal Claude model."""
+    """Settings with the Claude model and effort of a picking stage: "scan" (many chunks) or
+    "final" (ranking + exact boundaries + critique). Empty setting = the normal Claude model/effort."""
     if not tier:
         return settings
-    model = (settings.get(f"claude_{tier}_model") or "").strip()
-    return {**settings, "claude_model": model} if model else settings
+    out = dict(settings)
+    for key in ("model", "effort"):
+        v = (settings.get(f"claude_{tier}_{key}") or "").strip()
+        if v:
+            out[f"claude_{key}"] = v
+    return out
 
 
 def ask(prompt: str, settings: dict, log: Callable[[str], None] = lambda m: None,

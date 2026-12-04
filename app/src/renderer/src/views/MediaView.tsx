@@ -134,6 +134,7 @@ function ProjectRow({ job, campaigns, onOpen, onMove }: {
               {c && <span>· {c.total} clips</span>}
               {c && c.ready > 0 && <span className="text-accent">· {c.ready} to review</span>}
               {c && c.approved > 0 && <span className="text-good">· {c.approved} approved</span>}
+              <AiUsage usage={job.options?.ai_usage as AiUsageInfo | undefined} />
             </div>
           </div>
         </button>
@@ -274,5 +275,19 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
       </div>
       {dialog}
     </div>
+  )
+}
+
+interface AiUsageInfo { calls: number; tokens: number; cost: number; models?: Record<string, number> }
+
+/** What AI picking of this video used (added up over "pick more"), to keep an eye on the plan limit. */
+function AiUsage({ usage }: { usage?: AiUsageInfo }) {
+  if (!usage || !usage.calls) return null
+  const k = usage.tokens >= 1000 ? `${Math.round(usage.tokens / 1000)}k` : String(usage.tokens)
+  const models = Object.keys(usage.models ?? {}).map((m) => m.replace(/^claude-/, '')).join(', ')
+  return (
+    <span title={`${usage.calls} AI calls${models ? ` (${models})` : ''} · about $${usage.cost.toFixed(2)} at API prices, which is what plan limits follow`}>
+      · AI {k} tokens
+    </span>
   )
 }
