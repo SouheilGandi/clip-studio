@@ -88,6 +88,22 @@ export function SettingsView({ api, onSaved, onRestart, postsTick = 0 }: { api: 
               <Input value={s.claude_path} onChange={(e) => set('claude_path', e.target.value)} placeholder="auto" />
             </div>
             <div className="col-span-2">
+              <Label hint="Smart: viewer signals (most replayed, chat, loud moments), two passes, scorecard and a critic. Classic: one prompt.">Clip picking</Label>
+              <Select value={s.picker}
+                onChange={(e) => set('picker', e.target.value as Settings['picker'])}>
+                <option value="smart">Smart (recommended)</option>
+                <option value="classic">Classic</option>
+              </Select>
+            </div>
+            <div>
+              <Label hint="Fast model that skims each 15-minute part for candidates">Claude scout model</Label>
+              <Input value={s.claude_scan_model} onChange={(e) => set('claude_scan_model', e.target.value)} placeholder="sonnet" />
+            </div>
+            <div>
+              <Label hint="Strongest model that ranks, sets exact start/end and double-checks">Claude final model</Label>
+              <Input value={s.claude_final_model} onChange={(e) => set('claude_final_model', e.target.value)} placeholder="opus" />
+            </div>
+            <div className="col-span-2">
               <Label hint="From aistudio.google.com. Stored only on this computer.">Gemini API key</Label>
               <Input type="password" value={s.gemini_api_key} onChange={(e) => set('gemini_api_key', e.target.value)} placeholder="AIza…" />
             </div>

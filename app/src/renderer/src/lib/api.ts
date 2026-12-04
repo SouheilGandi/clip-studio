@@ -141,6 +141,8 @@ export interface Clip {
   path: string | null
   error: string | null
   score: number | null
+  /** the AI's marks (0-10) per criterion with reasons, viewer signals (0-1) and the critic's note */
+  scorecard?: { marks?: Record<string, number>; reasons?: Record<string, string>; signals?: Record<string, number>; critic?: string } | null
   updated_at?: number
   checks?: RuleCheck[]
   post?: PostTexts | null
@@ -276,6 +278,9 @@ export interface Settings {
   ai_order: string[]
   claude_path: string
   claude_model: string
+  picker: 'smart' | 'classic'
+  claude_scan_model: string
+  claude_final_model: string
   gemini_api_key: string
   gemini_models: string[]
   ai_timeout_s: number

@@ -92,14 +92,17 @@ MIGRATIONS = [
     ("accounts", "auth", "TEXT"),      # JSON: API tokens (official API posting), never sent to the app
     ("accounts", "remote", "TEXT"),    # JSON: what the platform says: channel / username
     ("posts", "error", "TEXT"),        # why an automatic post failed
+    ("clips", "scorecard", "TEXT"),    # JSON: the AI's per-criterion marks + reasons + hot signals
+    ("clips", "ai_start", "REAL"),     # range the AI first picked (NULL = you added it): learning from trims
+    ("clips", "ai_end", "REAL"),
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
-               "layout", "overlays", "post", "exported_at", "needs_render"}
-JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post")
+               "layout", "overlays", "post", "exported_at", "needs_render", "scorecard"}
+JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post", "scorecard")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path", "posting"}
 POST_FIELDS = {"status", "due_at", "posted_at", "url", "account_id", "account_name", "error"}
 
@@ -115,6 +118,10 @@ class DB:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+                if (table, col) == ("clips", "ai_end"):
+                    # older clips: we can't know their first range any more, so count them as untrimmed
+                    self.conn.execute('UPDATE clips SET ai_start = start, ai_end = "end" '
+                                      "WHERE COALESCE(why, '') != 'added by you'")
         self.conn.commit()
 
     # jobs
@@ -185,32 +192,53 @@ class DB:
         return d
 
     # clips
+    _INSERT_CLIP = ('INSERT INTO clips(job_id, idx, start, "end", title, why, score, scorecard, ai_start, ai_end, '
+                    "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+
+    @staticmethod
+    def _sc(p: dict):
+        sc = p.get("scorecard")
+        return json.dumps(sc, ensure_ascii=False) if sc else None
+
     def replace_clips(self, job_id: int, picks: list[dict]) -> list[int]:
         now = time.time()
         with self._lock:
             self.conn.execute("DELETE FROM clips WHERE job_id = ?", (job_id,))
             ids = []
             for i, p in enumerate(picks, 1):
-                cur = self.conn.execute(
-                    'INSERT INTO clips(job_id, idx, start, "end", title, why, score, created_at, updated_at) '
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
-                    (job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), p.get("score"),
-                     now, now))
+                cur = self.conn.execute(self._INSERT_CLIP, (
+                    job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), p.get("score"),
+                    self._sc(p), p["start"], p["end"], now, now))
                 ids.append(int(cur.lastrowid))
             self.conn.commit()
         return ids
 
     def add_clip(self, job_id: int, start: float, end: float, title: str = "", why: str = "",
-                 score: int | None = None) -> int:
+                 score: int | None = None, scorecard: dict | None = None, by_ai: bool = True) -> int:
+        """`by_ai=False` for clips you added yourself (they teach the picker what it missed)."""
         now = time.time()
         with self._lock:
             idx = self.conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM clips WHERE job_id = ?",
                                     (job_id,)).fetchone()[0]
-            cur = self.conn.execute(
-                'INSERT INTO clips(job_id, idx, start, "end", title, why, score, created_at, updated_at) '
-                "VALUES (?,?,?,?,?,?,?,?,?)", (job_id, idx, start, end, title, why, score, now, now))
+            cur = self.conn.execute(self._INSERT_CLIP, (
+                job_id, idx, start, end, title, why, score, self._sc({"scorecard": scorecard}),
+                start if by_ai else None, end if by_ai else None, now, now))
             self.conn.commit()
             return int(cur.lastrowid)
+
+    def feedback_clips(self, campaign_id: int | None, exclude_job: int | None = None,
+                       limit: int = 60) -> list[dict]:
+        """Recent clips of a campaign that say something about your taste: approved, rejected,
+        trimmed, or added by you. Newest first, with their project's workdir."""
+        where = "j.campaign_id = ?" if campaign_id is not None else "j.campaign_id IS NULL"
+        args: list = [] if campaign_id is None else [campaign_id]
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT c.*, j.workdir AS job_workdir FROM clips c JOIN jobs j ON j.id = c.job_id "
+                f"WHERE {where} AND j.id IS NOT ? AND (c.status IN ('approved', 'rejected') "
+                'OR c.ai_start IS NULL OR ABS(c.start - c.ai_start) > 0.3 OR ABS(c."end" - c.ai_end) > 0.3) '
+                "ORDER BY c.updated_at DESC LIMIT ?", (*args, exclude_job, limit)).fetchall()
+        return [self._clip(r) for r in rows]
 
     def update_clip(self, clip_id: int, **fields) -> None:
         bad = set(fields) - CLIP_FIELDS

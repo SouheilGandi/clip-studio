@@ -26,3 +26,108 @@ def build_prompt(transcript: str, duration: str, n: int = 5, min_len: int = 20, 
         avoid_txt = f"- Do NOT reuse or overlap these already-used ranges (seconds): {spans}\n"
     return PROMPT.format(n=n, min_len=min_len, max_len=max_len, dur=duration, avoid=avoid_txt,
                          guidance=guidance, rules_fit=", fit with the campaign rules" if guidance else "") + transcript
+
+
+# ----------------------------------------------------------------- smart picker (two passes)
+GOOD_CLIP = """What makes a clip go far:
+- HOOK: the first 2 seconds grab a stranger scrolling (bold claim, conflict, question, shock, laugh).
+  Start ON the hook sentence, never on warm-up ("so", "um", "anyway", greetings, context-setting).
+- PAYOFF: it ends right after the punchline / answer / reveal / reaction, not mid-thought, not trailing off.
+- STANDALONE: someone who never saw this video understands it with zero context.
+- EMOTION: funny, shocking, heated, inspiring, relatable or controversial beats calm and informative.
+- REACH: a topic many people care about (money, relationships, drama, fame, life advice, a famous
+  name, a universal feeling) beats inside jokes or niche details only fans get.
+Lines ending with <<...>> are where something happened: "replayed N%" = YouTube viewers rewatched
+it, "chat xN" = live chat went N times faster than normal, "laugh/cheer" = laughing, cheering or
+screaming right after the line, "laughing" = laughter in the transcript, "loud" = shouting / hype,
+"fast talk" = someone suddenly talking much faster (excited, heated).
+They are strong hints, not orders: a hot line still needs a hook and a payoff around it."""
+
+SCAN = """You are scouting a long video for short-form clips (TikTok / Reels / Shorts).
+Below is ONE part of its transcript ({part}). Find the {k} most promising moments in this part.
+
+{good}
+- Each moment {min_len}-{max_len} seconds, inside this part, no overlaps with each other.
+- If campaign rules are given below, only moments that deliver what they ask count.
+{avoid}{hot}{guidance}{taste}
+Reply with ONLY a JSON array, nothing else:
+[{{"start": 83.2, "end": 121.5, "hook": "the opening line", "why": "short reason", "potential": 74}}]
+"potential" = 0-100, how far this could go; be honest and spread the numbers out.
+
+TRANSCRIPT PART (seconds; whole video is {dur}):
+"""
+
+FINAL = """You are the senior editor choosing which short-form clips (TikTok / Reels / Shorts) to post.
+Scouts found the candidates below. Choose the {n} best (fewer only if the rest are truly weak), best first.
+
+{good}
+{guidance}{taste}
+For each chosen clip set EXACT boundaries inside its excerpt:
+- "start_quote": the first 4-8 words of the clip, copied exactly from the transcript. It must be the
+  START of a sentence or of a speaker's turn (the hook line), never words from the middle of a sentence.
+- "end_quote": the last 4-8 words of the clip, copied exactly: the END of the payoff sentence, so it
+  never stops mid-sentence.
+- Also give "start" / "end" in seconds. Length {min_len}-{max_len} s. Chosen clips must not overlap.
+Mark each clip 0-10 on: hook, payoff, standalone, emotion, reach{rules_key}. Be strict: 9-10 is rare.{rules_strict}
+Give a short reason (max 12 words) for each mark.
+"title" = a 3-7 word on-screen hook in the video's language. "why" = one sentence on why it works.
+
+Reply with ONLY a JSON array, nothing else:
+[{{"id": 3, "start": 83.2, "end": 121.5, "start_quote": "...", "end_quote": "...", "title": "...",
+  "why": "...", "marks": {{"hook": 8, "payoff": 7, "standalone": 9, "emotion": 6, "reach": 7{rules_eg}}},
+  "reasons": {{"hook": "...", "payoff": "...", "standalone": "...", "emotion": "...", "reach": "..."{rules_reason}}}}}]
+
+CANDIDATES (video length {dur}):
+"""
+
+CRITIC = """You are a harsh critic reviewing short-form clips before they are posted. For each clip
+below (its exact words are shown), decide if it is worth posting. Drop a clip if ANY is true:
+- it opens on warm-up / filler / context instead of a hook,
+- it needs context from the rest of the video to make sense,
+- it ends before the payoff or trails off after it,
+- it is boring, too niche, or near-identical to a better clip in this list{rules_drop}.
+Keep it otherwise.{rules_ask} Reply with ONLY a JSON array, nothing else:
+[{{"id": 1, "keep": true{rules_eg}, "reason": "max 12 words"}}]
+
+CLIPS:
+"""
+
+
+def _avoid_txt(avoid) -> str:
+    if not avoid:
+        return ""
+    spans = ", ".join(f"{s:.1f}-{e:.1f}" for s, e in avoid)
+    return f"- Do NOT reuse or overlap these already-used ranges (seconds): {spans}\n"
+
+
+def _guidance(guidance: str) -> str:
+    return f"\n{guidance.strip()}\n" if guidance.strip() else ""
+
+
+def scan_prompt(lines: str, part: str, duration: str, k: int, min_len: int, max_len: int,
+                avoid=None, hot: str = "", guidance: str = "", taste: str = "") -> str:
+    hot_txt = f"\nHOTTEST MOMENTS IN THIS PART (real viewer reactions): {hot}\n" if hot else ""
+    return SCAN.format(part=part, k=k, good=GOOD_CLIP, min_len=min_len, max_len=max_len,
+                       avoid=_avoid_txt(avoid), hot=hot_txt, guidance=_guidance(guidance),
+                       taste=taste, dur=duration) + lines
+
+
+def final_prompt(candidates: str, duration: str, n: int, min_len: int, max_len: int,
+                 guidance: str = "", taste: str = "") -> str:
+    r = bool(guidance.strip())
+    return FINAL.format(n=n, good=GOOD_CLIP, guidance=_guidance(guidance), taste=taste,
+                        min_len=min_len, max_len=max_len, dur=duration,
+                        rules_key=", rules (fits the campaign rules above)" if r else "",
+                        rules_strict=("\nThe campaign rules come first: a clip that does not clearly deliver what they ask"
+                                      " (topic, message, brand, people) gets rules 0-3, and you choose it only if"
+                                      " no candidate that fits is left.") if r else "",
+                        rules_eg=', "rules": 8' if r else "", rules_reason=', "rules": "..."' if r else "") + candidates
+
+
+def critic_prompt(clips: str, guidance: str = "") -> str:
+    drop = ",\n- it breaks the campaign rules:\n" + guidance.strip() if guidance.strip() else ""
+    r = bool(guidance.strip())
+    return CRITIC.format(rules_drop=drop,
+                         rules_ask=("\nAlso say if it clearly delivers what the campaign rules ask (fits_rules)."
+                                    if r else ""),
+                         rules_eg=', "fits_rules": true' if r else "") + clips
