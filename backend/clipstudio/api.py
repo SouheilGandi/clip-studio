@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .ai import ask, provider_status
 from .ai.base import ProviderError
-from . import posting, preview, problems, publish, social, styles
+from . import edits, posting, preview, problems, publish, social, styles
 from .publisher import Publisher, connected
 from .campaigns import extract_rules, normalize_rules, pdf_text
 from .db import ACTIVE, DB
@@ -49,6 +49,7 @@ class ClipEdit(BaseModel):
     layout: dict | None = None       # engine.clean_layout: {mode, cam, split, frame, subject, bg, bg_color, seam}
     overlays: list[dict] | None = None  # [{file, x, y, w, opacity, s, e}]
     render: bool = False             # rebuild the video now (default: on export)
+    edit: dict | None = None         # an edit's moments {kind?, parts: [{s, e, tr}]} (edits.py)
 
 
 class ProblemReport(BaseModel):
@@ -119,6 +120,12 @@ class AssetData(BaseModel):
 class NewClip(BaseModel):
     start: float
     end: float
+    title: str = ""
+
+
+class NewEdit(BaseModel):
+    parts: list[dict] = Field(min_length=1)  # [{s, e, tr}] source seconds, in play order
+    kind: str = "compilation"                # compilation | story
     title: str = ""
 
 
@@ -398,6 +405,60 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     def add_clip(jid: int, body: NewClip):
         return _guard(queue.add_clip, jid, body.start, body.end, body.title)
 
+    @app.get("/jobs/{jid}/edits-allowed")
+    def edits_allowed(jid: int):
+        """Whether the project's campaign rules ban compilations / reused clips (warn before an edit)."""
+        job = db.job(jid)
+        if not job:
+            raise HTTPException(404, "job not found")
+        camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        ban = publish.edits_banned(camp["rules"], camp.get("rules_text") or "") if camp else None
+        return {"allowed": ban is None, "rule": ban}
+
+    @app.post("/jobs/{jid}/edits")
+    def make_edit(jid: int, body: NewEdit):
+        """A new edit from moments you chose (see edits.py)."""
+        return _guard(queue.make_edit, jid, body.parts, body.kind, body.title)
+
+    # where a clip is cut from: the project's source, or an edit's stitched working video
+    def _media(cid: int):
+        c = db.clip(cid)
+        if not c:
+            raise HTTPException(404, "clip not found")
+        return c, _guard(queue.media, c)
+
+    @app.get("/clips/{cid}/source")
+    def clip_source(cid: int):
+        _c, (_f, src, _s, _d) = _media(cid)
+        return FileResponse(src, media_type="video/mp4")
+
+    @app.get("/clips/{cid}/transcript")
+    def clip_transcript(cid: int):
+        _c, (_f, _src, segs, _d) = _media(cid)
+        return [{"s": s["s"], "e": s["e"], "text": s["text"]} for s in segs]
+
+    @app.get("/clips/{cid}/preview")
+    def clip_preview(cid: int, start: float, end: float):
+        c, (folder, src, _s, dur) = _media(cid)
+        if not c.get("edit"):
+            return job_preview(c["job_id"], start, end)
+        try:
+            f, a, b = preview.make(folder, src, start, end, dur)
+        except Exception as e:
+            raise HTTPException(500, str(e)[:300])
+        return {"url": f"/clips/{cid}/preview/{f.name}", "from": a, "to": b}
+
+    @app.get("/clips/{cid}/preview/{name}")
+    def clip_preview_file(cid: int, name: str):
+        c = db.clip(cid)
+        job = db.job(c["job_id"]) if c else None
+        if not c or not c.get("edit") or not job or not job.get("workdir") or not preview.NAME.match(name):
+            raise HTTPException(404, "preview not found")
+        p = edits.folder(Path(job["workdir"]), cid) / "preview" / name
+        if not p.exists():
+            raise HTTPException(404, "preview not found")
+        return FileResponse(p, media_type="video/mp4")
+
     @app.post("/jobs/{jid}/pick-more")
     def pick_more(jid: int, body: PickMore):
         _guard(queue.pick_more, jid, body.count)
@@ -406,7 +467,7 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     @app.patch("/clips/{cid}")
     def edit_clip(cid: int, body: ClipEdit):
         return _guard(queue.edit_clip, cid, body.start, body.end, body.title, body.style, body.captions,
-                      body.reset_style, body.reset_captions, body.layout, body.overlays, body.render)
+                      body.reset_style, body.reset_captions, body.layout, body.overlays, body.render, body.edit)
 
     @app.put("/clips/{cid}/post")
     def set_post(cid: int, body: PostTexts):

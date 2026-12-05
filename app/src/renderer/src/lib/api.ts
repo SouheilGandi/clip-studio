@@ -153,6 +153,39 @@ export interface Clip {
   needs_render?: number | null
   job_title?: string | null
   job_source?: string
+  /** set when this clip is an edit: moments stitched with transitions. Its start/end are then
+   *  seconds of the edit's own timeline (0 .. total), not of the source video. */
+  edit?: ClipEdit | null
+}
+
+export type EditKind = 'compilation' | 'story'
+export type Transition = 'fade' | 'dip' | 'swipe' | 'zoom' | 'flash'
+export const TRANSITIONS: { id: Transition; label: string }[] = [
+  { id: 'fade', label: 'Fade' }, { id: 'dip', label: 'Dip to black' }, { id: 'swipe', label: 'Swipe' },
+  { id: 'zoom', label: 'Zoom blur' }, { id: 'flash', label: 'Flash' }
+]
+/** One moment of an edit: source seconds, and the transition INTO it (unused on the first). */
+export interface EditPart { s: number; e: number; tr: Transition }
+export interface ClipEdit { kind: EditKind; parts: EditPart[]; total?: number }
+export const EDIT_LIMITS = { tr: 0.4, minPart: 1, maxPart: 15, minParts: 2, maxParts: 6, minTotal: 15, maxTotal: 60 }
+/** Length of an edit: the moments back to back, each transition overlapping its neighbours. */
+export const editTotal = (parts: { s: number; e: number }[]) =>
+  parts.reduce((t, p) => t + (p.e - p.s), 0) - Math.max(0, parts.length - 1) * EDIT_LIMITS.tr
+
+/** A short stable hash of a text (cache-busting URLs). */
+export function hashText(t: string): string {
+  let h = 5381
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0
+  return h.toString(36)
+}
+
+/** The video a clip is cut from, as the editor plays it: the project's source, or for an edit its
+ *  stitched working video (a new one whenever the moments change, hence the key). */
+export interface Media {
+  key: string
+  source: string
+  preview: (start: number, end: number) => Promise<{ url: string; from: number; to: number }>
+  transcript: () => Promise<Segment[]>
 }
 
 export interface RuleCheck { rule: string; ok: boolean; detail: string; platform?: Platform | null }
@@ -268,6 +301,8 @@ export interface ClipLook {
   watermark?: { text: string; opacity: number; size: number; pos: 'bottom' | 'top' } | null
   /** the background music file this clip uses (style.music resolved, "random" picks one per clip) */
   music_file?: string | null
+  /** an edit's number cards (#3, #2, #1), edit-timeline seconds */
+  cards?: { t: number; text: string }[]
 }
 
 export interface StylePreset { id: string; label: string; style: CaptionStyle }
@@ -366,11 +401,29 @@ export class Api {
     this.req<{ url: string; from: number; to: number }>(`/jobs/${jobId}/preview?start=${start.toFixed(2)}&end=${end.toFixed(2)}`)
   fileUrl = (path: string) => `${this.base}${path}`
   transcript = (jobId: number) => this.req<Segment[]>(`/jobs/${jobId}/transcript`)
+  media = (clip: Pick<Clip, 'id' | 'job_id' | 'edit'>): Media => clip.edit
+    ? {
+        key: `edit:${clip.id}:${JSON.stringify(clip.edit.parts)}`,
+        source: `${this.base}/clips/${clip.id}/source?v=${hashText(JSON.stringify(clip.edit.parts))}`,
+        preview: (start, end) => this.req<{ url: string; from: number; to: number }>(
+          `/clips/${clip.id}/preview?start=${start.toFixed(2)}&end=${end.toFixed(2)}`),
+        transcript: () => this.req<Segment[]>(`/clips/${clip.id}/transcript`)
+      }
+    : {
+        key: `job:${clip.job_id}`,
+        source: this.sourceUrl(clip.job_id),
+        preview: (start, end) => this.previewRange(clip.job_id, start, end),
+        transcript: () => this.transcript(clip.job_id)
+      }
+  makeEdit = (jobId: number, parts: EditPart[], kind: EditKind = 'compilation', title = '') =>
+    this.req<Clip>(`/jobs/${jobId}/edits`, { method: 'POST', body: JSON.stringify({ parts, kind, title }) })
+  editsAllowed = (jobId: number) => this.req<{ allowed: boolean; rule: string | null }>(`/jobs/${jobId}/edits-allowed`)
   review = (clipId: number, action: 'approve' | 'reject' | 'reset') =>
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
   editClip = (clipId: number, patch: {
     start?: number; end?: number; title?: string; style?: Partial<CaptionStyle>; captions?: CaptionLine[]
     reset_style?: boolean; reset_captions?: boolean; layout?: ClipLayout; overlays?: Overlay[]; render?: boolean
+    edit?: { kind?: EditKind; parts?: EditPart[] }
   }) =>
     this.req<Clip>(`/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) })
   addClip = (jobId: number, start: number, end: number, title = '') =>

@@ -33,6 +33,7 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
   const [newName, setNewName] = useState('')
   const [mode, setMode] = useState(defaults.mode)
   const [picks, setPicks] = useState<number | ''>('')
+  const [edits, setEdits] = useState<string>('auto') // AI decides (maybe none), or 0-3
   const [language, setLanguage] = useState('')
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState(false)
@@ -65,6 +66,7 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
       // only what you change here is fixed on the video; the rest follows the campaign / settings
       const opts: Record<string, unknown> = { render: { mode } }
       if (picks !== '') opts.num_picks = picks
+      opts.num_edits = edits === 'auto' ? 'auto' : Number(edits)
       if (language) opts.language = language
       await api.addJobs(sources, opts, cid)
       toast(`${sources.length} video${sources.length === 1 ? '' : 's'} added. Clips appear in Campaigns when ready.`)
@@ -122,12 +124,12 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
         <div className="flex items-center gap-1 px-2 pb-0.5 pt-1">
           <Button size="sm" variant="ghost" onClick={addFiles}><FolderOpen size={14} /> Browse files</Button>
           <Button size="sm" variant="ghost" onClick={() => setOptions(!options)} aria-expanded={options}>
-            <SlidersHorizontal size={14} /> {modeLabel(mode)} · {picks || picksDefault} clips {options ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <SlidersHorizontal size={14} /> {modeLabel(mode)} · {picks || picksDefault} clips · {editsLabel(edits)} {options ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </Button>
           {sources.length > 1 && <span className="ml-auto pr-3 text-[11px] text-dim">One per line · Shift+Enter for a new line</span>}
         </div>
         {options && (
-          <div className="cs-in mx-2 mb-2 mt-1 grid grid-cols-3 gap-3 rounded-3xl bg-bg/50 p-4">
+          <div className="cs-in mx-2 mb-2 mt-1 grid grid-cols-4 gap-3 rounded-3xl bg-bg/50 p-4">
             <div>
               <Label>Crop</Label>
               <Select value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -145,6 +147,17 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
               <Label>Clips per video</Label>
               <Input type="number" min={1} max={20} value={picks} placeholder={`${picksDefault}`}
                 onChange={(e) => setPicks(e.target.value === '' ? '' : Math.max(1, Number(e.target.value) || 1))} />
+            </div>
+            <div>
+              <Label>Edits per video</Label>
+              <Select value={edits} onChange={(e) => setEdits(e.target.value)}
+                title="Edits stitch 2-6 moments of the video together with transitions (compilations and story recuts)">
+                <option value="auto">AI decides</option>
+                <option value="0">None</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </Select>
             </div>
             <div>
               <Label>Language</Label>
@@ -181,6 +194,8 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
     </section>
   )
 }
+
+const editsLabel = (e: string) => (e === 'auto' ? 'AI edits' : e === '0' ? 'no edits' : `${e} edit${e === '1' ? '' : 's'}`)
 
 const modeLabel = (m: string) => ({ auto: 'Auto layout', face: 'Face follow', blur: 'Fit', center: 'Center crop', split: 'Split screen', pip: 'Picture in picture', duo: 'Two speakers', action: 'Gameplay focus' }[m] ?? m)
 

@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import engine, motion, reframe
+from . import edits, engine, motion, reframe
 from . import preview, publish, styles
 from .campaigns import apply_campaign, normalize_rules, style_defaults
 from . import problems
@@ -23,6 +23,17 @@ from .ai.base import ProviderError
 from .db import ACTIVE, DB
 from .events import EventHub
 from .settings import Settings
+
+
+def num_edits(opts: dict):
+    """How many edits to ask for: "auto" (AI decides, maybe none; the default) or 0-3."""
+    v = opts.get("num_edits", "auto")
+    if v in (None, "", "auto"):
+        return "auto"
+    try:
+        return max(0, min(3, int(v)))
+    except (TypeError, ValueError):
+        return "auto"
 
 
 def _iou(a: dict, b: dict) -> float:
@@ -100,7 +111,8 @@ class JobQueue:
         _opts, render, _g = self._options(job)
         has_logo = bool(camp.get("logo_path") and Path(camp["logo_path"]).exists())
         names = (job.get("options") or {}).get("key_names") or []
-        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo, names) for c in clips}
+        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo, names,
+                                            camp.get("rules_text") or "") for c in clips}
 
     def key_names(self, jid: int, detect: bool = False) -> list[str]:
         """The people / show of a project (job options "key_names"), found by the AI the first
@@ -303,11 +315,14 @@ class JobQueue:
     def edit_clip(self, cid: int, start: float | None = None, end: float | None = None,
                   title: str | None = None, style: dict | None = None, captions: list | None = None,
                   reset_style: bool = False, reset_captions: bool = False,
-                  layout: dict | None = None, overlays: list | None = None, render: bool = False) -> dict:
-        """Change a clip's range, hook title, style or caption text.
+                  layout: dict | None = None, overlays: list | None = None, render: bool = False,
+                  edit: dict | None = None) -> dict:
+        """Change a clip's range, hook title, style or caption text, or an edit's moments.
 
         The editor previews changes live, so by default the clip is only marked as changed
-        (needs_render) and the video file is rebuilt on export. `render=True` rebuilds now."""
+        (needs_render) and the video file is rebuilt on export. `render=True` rebuilds now.
+        New moments for an edit reset its range to the whole edit, and its caption edits and
+        zoom punches (they were timed for the old moments)."""
         c = self.db.clip(cid)
         if not c:
             raise KeyError("clip not found")
@@ -315,6 +330,22 @@ class JobQueue:
             raise ValueError("clip is still rendering")
         job = self.db.job(c["job_id"])
         dur = (job or {}).get("duration") or 1e9
+        if edit is not None:
+            if not c.get("edit"):
+                raise ValueError("this clip is not an edit")
+            new = edits.clean({**c["edit"], **edit}, dur)
+            if new["parts"] != c["edit"]["parts"] or new["kind"] != c["edit"]["kind"]:
+                c = {**c, "edit": new}
+                start, end = 0.0, edits.total(new["parts"])
+                lay = dict(c.get("layout") or {})
+                lay.pop("punches", None)
+                lay.pop("shots", None)
+                self.db.update_clip(cid, edit=new, captions=None, layout=lay or None, needs_render=1)
+                reset_captions, captions = False, None
+                if layout is not None:
+                    layout = {k: v for k, v in layout.items() if k not in ("punches", "shots")}
+        if c.get("edit"):
+            dur = edits.total(c["edit"]["parts"])
         new_start = max(0.0, float(start if start is not None else c["start"]))
         new_end = min(float(dur), float(end if end is not None else c["end"]))
         if new_end - new_start < 1:
@@ -371,23 +402,40 @@ class JobQueue:
         keys.append(f"job:{job['id']}")
         return keys
 
-    def framing(self, c: dict, cancel=lambda: False, job: dict | None = None) -> dict:
-        """Framing analysis (faces, speakers, shots, black bars, webcam) of a clip, cached on disk.
-        A little extra is analysed around the clip so nudging its start/end reuses it."""
+    def media(self, c: dict, job: dict | None = None, cancel=lambda: False,
+              segs: bool = True) -> tuple[Path, Path, list, float | None]:
+        """(folder for caches, video, transcript, length) a clip is cut from: the project's source,
+        or for an edit its stitched working video on the edit's own timeline (edits.ensure).
+        `segs=False` skips reading the project's transcript where it isn't needed."""
         job = job or self.db.job(c["job_id"]) or {}
         workdir = Path(job["workdir"]) if job.get("workdir") else None
         src = next(workdir.glob("source.*"), None) if workdir else None
         if not src:
             raise ValueError("source video not found")
-        _o, render, _g = self._options(job)
-        a = max(0.0, c["start"] - render.pad - 1.0)
-        b = c["end"] + render.pad + 1.0
-        if job.get("duration"):
-            b = min(b, float(job["duration"]))
-        with self._framing_lock(src):
-            return reframe.cached_analysis(workdir / "framing", src, a, b, cancel)
+        if c.get("edit") and c.get("id"):
+            with self._framing_lock(f"edit:{c['id']}"):
+                video, esegs, total = edits.ensure(workdir, c["id"], src, self._segs(job), c["edit"], cancel)
+            return edits.folder(workdir, c["id"]), video, esegs, total
+        return workdir, src, (self._segs(job) if segs else []), (float(job["duration"]) if job.get("duration") else None)
 
-    def _framing_lock(self, src: Path) -> threading.Lock:
+    def _pad(self, c: dict, render: engine.RenderOptions) -> float:
+        return 0.0 if c.get("edit") else render.pad  # an edit's moments are already cut exactly
+
+    def framing(self, c: dict, cancel=lambda: False, job: dict | None = None) -> dict:
+        """Framing analysis (faces, speakers, shots, black bars, webcam) of a clip, cached on disk.
+        A little extra is analysed around the clip so nudging its start/end reuses it."""
+        job = job or self.db.job(c["job_id"]) or {}
+        folder, src, _segs, dur = self.media(c, job, cancel, segs=False)
+        _o, render, _g = self._options(job)
+        pad = self._pad(c, render)
+        a = max(0.0, c["start"] - pad - 1.0)
+        b = c["end"] + pad + 1.0
+        if dur:
+            b = min(b, float(dur))
+        with self._framing_lock(src):
+            return reframe.cached_analysis(folder / "framing", src, a, b, cancel)
+
+    def _framing_lock(self, src: Path | str) -> threading.Lock:
         with self._lock:
             return self._framing_locks.setdefault(str(src), threading.Lock())
 
@@ -423,6 +471,8 @@ class JobQueue:
                 fields["split"] = float(lay["split"])
         fields["overlays"] = [{**o, "path": str(self.assets / Path(o["file"]).name)}
                               for o in (c.get("overlays") or []) if o.get("file")]
+        if c.get("edit"):
+            fields["pad"] = 0.0
         return replace(base, **fields)
 
     def detect_cam(self, cid: int) -> dict:
@@ -495,11 +545,11 @@ class JobQueue:
             raise KeyError("clip not found")
         job = self.db.job(c["job_id"]) or {}
         style = self.style_for(c, job)
-        segs = []
-        if job.get("workdir") and (Path(job["workdir"]) / "transcript.json").exists():
-            segs = json.loads((Path(job["workdir"]) / "transcript.json").read_text(encoding="utf-8"))
+        segs = self._segs(job)
+        if c.get("edit"):
+            segs = edits.remap_segs(segs, c["edit"]["parts"])  # the same words the edit's video says
         opts, render, _ = self._options(job) if job else ({}, engine.RenderOptions(), "")
-        pad = render.pad
+        pad = self._pad(c, render)
         chunks = styles.effective_chunks(segs, c["start"] - pad, c["end"] + pad, style["words"], c.get("captions"))
         lay = c.get("layout") or {}
         saved = self.db.layout(*self.layout_keys(job)) if job else None
@@ -517,6 +567,7 @@ class JobQueue:
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
         return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")), "words": words,
+                "cards": edits.cards(c["edit"]) if c.get("edit") else [],
                 "music_file": motion.pick_music(style.get("music", ""), self.music, cid),
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "source_height": (self.framing_size(job) or (0, 0))[1],
@@ -560,6 +611,21 @@ class JobQueue:
         if job.get("campaign_id"):
             self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
         return n
+
+    def make_edit(self, jid: int, parts: list[dict], kind: str = "compilation", title: str = "") -> dict:
+        """A new edit of a project from moments you chose (rendered in the background)."""
+        job = self.db.job(jid)
+        if not job or not job.get("workdir"):
+            raise KeyError("job has no video yet")
+        edit = edits.clean({"kind": kind, "parts": parts}, job.get("duration"))
+        total = edits.total(edit["parts"])
+        if total < edits.MIN_TOTAL_S - 0.05:
+            raise ValueError(f"this edit is only {total:.0f} s, it needs at least {edits.MIN_TOTAL_S:g} s")
+        cid = self.db.add_clip(jid, 0.0, round(total, 2), title.strip(), "made by you", by_ai=False, edit=edit)
+        self.db.update_clip(cid, status="rendering")
+        self.hub.publish({"type": "clips", "job_id": jid})
+        self.render_pool.submit(self._rerender_safe, cid)
+        return self.db.clip(cid) or {}
 
     def add_clip(self, jid: int, start: float, end: float, title: str = "") -> dict:
         job = self.db.job(jid)
@@ -636,6 +702,8 @@ class JobQueue:
         c = self.db.clip(cid)
         assert c is not None
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
+        if c.get("edit"):
+            _f, src, segs, _t = self.media(c, job, cancel)
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
         out = workdir / "clips" / name
         an = self.framing(c, cancel, job)
@@ -643,7 +711,8 @@ class JobQueue:
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
                            self._clip_render_opts(c, render_opts, an), cancel,
                            style=style, captions=c.get("captions"), fonts=self.fonts,
-                           analysis=an, upscaler=self.tools, **self._motion_args(c, style))
+                           analysis=an, upscaler=self.tools, **self._motion_args(c, style),
+                           cards=edits.cards(c["edit"]) if c.get("edit") else None)
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -673,6 +742,9 @@ class JobQueue:
             if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
                 raise ValueError("the source video was already cleaned up, so the X version can't be made")
             job, _wd, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
+            if c.get("edit"):
+                _f, src, segs, _t = self.media(c, job, cancel)
+                render_opts = self._clip_render_opts(c, render_opts)
             an = self.framing(c, cancel, job)
             style = self.style_for(c, job)
             engine.render_x_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,
@@ -716,19 +788,15 @@ class JobQueue:
         if mode not in motion.ZOOM:
             return []
         job = self.db.job(c["job_id"]) or {}
-        workdir = Path(job["workdir"]) if job.get("workdir") else None
-        src = next(workdir.glob("source.*"), None) if workdir else None
-        if not src:
-            raise ValueError("source video not found")
+        workdir, src, _s, _d = self.media(c, job, segs=False)
         _o, render, _g = self._options(job)
-        s = max(0.0, float(c["start"] if start is None else start) - render.pad)
-        e = float(c["end"] if end is None else end) + render.pad
+        pad = self._pad(c, render)
+        s = max(0.0, float(c["start"] if start is None else start) - pad)
+        e = float(c["end"] if end is None else end) + pad
         cache = workdir / "motion" / f"{s:.2f}_{e:.2f}_{mode}.json"
         if cache.exists():
             return json.loads(cache.read_text(encoding="utf-8"))
-        segs = []
-        if (workdir / "transcript.json").exists():
-            segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
+        _w, _v, segs, _d = self.media(c, job)
         words = [w for seg in segs for w in seg.get("words", []) if w["e"] > s and w["s"] < e]
         pts = motion.auto_punches(motion.loudness(src, s, e), s, e, words, mode)
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -777,9 +845,7 @@ class JobQueue:
         if not c:
             raise KeyError("clip not found")
         job = self.db.job(c["job_id"]) or {}
-        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
-        if not src:
-            raise ValueError("source video not found")
+        _f, src, _s, _d = self.media(c, job, segs=False)
         if self.tools is None:
             raise ValueError("no tools folder")
         try:
@@ -829,7 +895,7 @@ class JobQueue:
         self.hub.publish({"type": "clips", "job_id": c["job_id"]})
 
     def _pick(self, jid: int, job: dict, workdir: Path, src: Path | None, segs: list, duration: float,
-              opts: dict, guidance: str, n: int, avoid: list, cancel) -> tuple[list[dict], str]:
+              opts: dict, guidance: str, n: int, avoid: list, cancel, edits_n=None) -> tuple[list[dict], str]:
         """Pick clips with the smart picker (falls back to the classic single prompt)."""
         log = lambda m: self._set(jid, message=m)  # noqa: E731
         min_len, max_len = int(opts["min_len"]), int(opts["max_len"])
@@ -837,7 +903,7 @@ class JobQueue:
         opts = {**opts, usage.METER_KEY: meter}
         try:
             return self._pick_with(jid, job, workdir, src, segs, duration, opts, guidance, n, avoid, cancel,
-                                   log, min_len, max_len)
+                                   log, min_len, max_len, edits_n)
         finally:
             self._save_usage(jid, meter, log)
 
@@ -857,7 +923,7 @@ class JobQueue:
         log(f"AI picking used {usage.short(now)}")
 
     def _pick_with(self, jid, job, workdir, src, segs, duration, opts, guidance, n, avoid, cancel,
-                   log, min_len, max_len) -> tuple[list[dict], str]:
+                   log, min_len, max_len, edits_n=None) -> tuple[list[dict], str]:
         if opts.get("picker", "smart") != "classic":
             try:
                 sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log, cancel),
@@ -865,7 +931,7 @@ class JobQueue:
                 taste = learn.prompt_block(learn.summarize(
                     self.db.feedback_clips(job.get("campaign_id"), exclude_job=jid)))
                 picks, provider, report = picker.pick(segs, duration, opts, n, min_len, max_len, avoid, guidance,
-                                                      sig, taste, log, cancel)
+                                                      sig, taste, log, cancel, edits=edits_n)
                 report["usage"] = opts[usage.METER_KEY].as_dict()
                 (workdir / "pick_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
@@ -887,7 +953,8 @@ class JobQueue:
         """Make the editor's light preview copies in the background, so opening a clip is instant."""
         if not src or os.environ.get("CLIPSTUDIO_NO_WARM"):
             return
-        spans = [(c["start"], c["end"]) for c in self.db.clips(jid) if c["status"] in ("ready", "approved")]
+        spans = [(c["start"], c["end"]) for c in self.db.clips(jid)
+                 if c["status"] in ("ready", "approved") and not c.get("edit")]
 
         def run():
             for s, e in spans:
@@ -902,7 +969,7 @@ class JobQueue:
         try:
             job, workdir, src, segs, opts, _, guidance = self._context(jid)
             existing = self.db.clips(jid)
-            avoid = [(c["start"], c["end"]) for c in existing]
+            avoid = [(c["start"], c["end"]) for c in existing if not c.get("edit")]
             self._set(jid, status="picking", progress=0, message=f"asking the AI for {count} more moments")
             dur = job["duration"] or 1e9
             picks, provider = self._pick(jid, job, workdir, src, segs, dur, opts, guidance, count, avoid, cancel)
@@ -1059,8 +1126,12 @@ class JobQueue:
             if cancel():
                 raise engine.Cancelled()
             self._set(jid, status="picking", progress=0, message="asking the AI for the best moments")
+            want_edits = num_edits(opts)
+            camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            if want_edits == "auto" and camp and publish.edits_banned(camp["rules"], camp.get("rules_text") or ""):
+                want_edits = 0  # the campaign bans compilations: "AI decides" means none
             picks, provider = self._pick(jid, job, workdir, src, segs, duration, opts, guidance,
-                                         int(opts["num_picks"]), [], cancel)
+                                         int(opts["num_picks"]), [], cancel, want_edits)
             if cancel():
                 raise engine.Cancelled()
             picks = [p for p in picks if p["start"] < duration]
@@ -1080,6 +1151,19 @@ class JobQueue:
                       message=f"rendering clip {n} of {len(picks)}")
             name = f"{n:02d}_{engine.slug(p.get('title') or 'clip')}.mp4"
             self.db.update_clip(cid, status="rendering")
+            if p.get("edit"):
+                try:
+                    self._set(jid, message=f"stitching edit {n} of {len(picks)} (moments + transitions)")
+                    self._render_one(cid, cancel)
+                except engine.Cancelled:
+                    self.db.update_clip(cid, status="pending")
+                    raise
+                except Exception as e:
+                    failures += 1
+                    problems.note_exception("edit render", clip_id=cid)
+                    self.db.update_clip(cid, status="failed", error=str(e)[:500])
+                self.hub.publish({"type": "clips", "job_id": jid})
+                continue
             try:
                 clip = self.db.clip(cid) or {"job_id": jid, "start": p["start"], "end": p["end"]}
                 self._set(jid, message=f"framing clip {n} of {len(picks)} (faces, speakers, shots)")
@@ -1099,6 +1183,8 @@ class JobQueue:
             self.hub.publish({"type": "clips", "job_id": jid})
         if failures == len(picks):
             raise RuntimeError("every clip failed to render")
-        msg = f"{len(picks) - failures} clips ready" + (f", {failures} failed" if failures else "")
+        n_ed = sum(1 for p in picks if p.get("edit"))
+        msg = (f"{len(picks) - failures} clips ready" + (f" ({n_ed} edit{'' if n_ed == 1 else 's'})" if n_ed else "")
+               + (f", {failures} failed" if failures else ""))
         self._set(jid, status="done", progress=1, message=msg)
         self._warm_previews(jid, workdir, src, job.get("duration") or duration)
