@@ -20,6 +20,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+from .. import edits as edits_mod
 from ..engine import fmt_ts, to_sec
 from ..styles import is_filler
 from . import router
@@ -99,6 +100,68 @@ def parse_final(raw: str) -> list[dict]:
     if not out:
         raise ValueError("the AI answer had no usable picks")
     return out
+
+
+def parse_edits(raw: str) -> list[dict]:
+    """The edits in a ranking answer (items with "edit" and "moments"); [] when there are none."""
+    try:
+        items = _json_array(raw)
+    except ValueError:
+        return []
+    out = []
+    for d in items:
+        if not d.get("edit") or not isinstance(d.get("moments"), list):
+            continue
+        moments = []
+        for m in d["moments"]:
+            if not isinstance(m, dict):
+                continue
+            item = {"start_quote": str(m.get("start_quote", "")), "end_quote": str(m.get("end_quote", "")),
+                    "tr": m.get("transition") if m.get("transition") in edits_mod.TRANSITIONS else edits_mod.DEFAULT_TR}
+            try:
+                item["id"] = int(m["id"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            for k in ("start", "end"):
+                try:
+                    item[k] = to_sec(m[k])
+                except (KeyError, TypeError, ValueError):
+                    pass
+            moments.append(item)
+        out.append({"kind": d["edit"] if d["edit"] in edits_mod.KINDS else "compilation",
+                    "title": str(d.get("title", "")).strip()[:80], "why": str(d.get("why", "")).strip()[:400],
+                    "score": _num(d.get("score"), 0, 100, None), "moments": moments})
+    return out
+
+
+def build_edits(found: list[dict], cands: list[dict], words: list[dict], duration: float,
+                want, avoid=None) -> list[dict]:
+    """Edits from the ranking answer with every moment snapped to sentence edges, overlaps between
+    an edit's own moments removed and the length kept to 15-60 s. `want` = "auto" or how many."""
+    out = []
+    for ed in found:
+        parts: list[dict] = []
+        for m in ed["moments"]:
+            c = cands[m["id"] - 1] if 1 <= m.get("id", 0) <= len(cands) else None
+            if c is None and not ("start" in m and "end" in m):
+                continue
+            s0 = m.get("start", c["start"] if c else 0.0)
+            e0 = m.get("end", c["end"] if c else 0.0)
+            s, e, _q = snap(words, s0, e0, m["start_quote"], m["end_quote"],
+                            edits_mod.AI_MIN_PART_S, edits_mod.MAX_PART_S, duration)
+            e = min(e, s + edits_mod.MAX_PART_S)
+            if e - s < edits_mod.MIN_PART_S or any(min(e, p["e"]) - max(s, p["s"]) > 0.3 for p in parts):
+                continue
+            parts.append({"s": s, "e": e, "tr": m["tr"]})
+        parts = edits_mod.fit(parts)
+        total = edits_mod.total(parts)
+        if len(parts) < edits_mod.MIN_PARTS or total < edits_mod.MIN_TOTAL_S - 0.05 or total > edits_mod.MAX_TOTAL_S + 0.05:
+            continue
+        out.append({"start": 0.0, "end": round(total, 2), "title": ed["title"] or "Best moments",
+                    "why": ed["why"], "score": ed["score"], "scorecard": None,
+                    "edit": {"kind": ed["kind"], "parts": parts}})
+    limit = 3 if want == "auto" else max(0, int(want or 0))
+    return out[:limit]
 
 
 def parse_critic(raw: str) -> dict[int, tuple[bool, str, bool]]:
@@ -349,8 +412,10 @@ def _scorecard(marks: dict, reasons: dict, hot: dict, critic: str = "") -> dict:
 
 def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len: int = 20, max_len: int = 60,
          avoid=None, guidance: str = "", sig: Signals | None = None, taste: str = "",
-         log: Log = lambda m: None, cancel=lambda: False, ask=None) -> tuple[list[dict], str, dict]:
-    """Returns (picks, provider, report). Picks: {start, end, title, why, score, scorecard}."""
+         log: Log = lambda m: None, cancel=lambda: False, ask=None, edits=None) -> tuple[list[dict], str, dict]:
+    """Returns (picks, provider, report). Picks: {start, end, title, why, score, scorecard}.
+    `edits` = "auto" / a number asks the ranking call for edits too (same call, see edits.py):
+    they come after the clips, with an "edit" field."""
     ask = ask or router.ask
     avoid = list(avoid or [])
     words = all_words(segs)
@@ -369,10 +434,16 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
     want = min(len(cands), n + max(3, n // 2))  # spares, so the critic can drop without leaving gaps
     log(f"ranking the {len(cands)} best candidates")
     chosen: list[dict] = []
+    found_edits: list[dict] = []
+
+    def parse_both(raw: str) -> list[dict]:
+        out = parse_final(raw)
+        found_edits[:] = parse_edits(raw) if edits not in (None, 0, "0") else []
+        return out
     try:
         final, provider = ask(final_prompt(_candidates_text(cands, segs, sig), fmt_ts(duration), want,
-                                           min_len, max_len, guidance, taste),
-                              settings, parse=parse_final, tier="final")
+                                           min_len, max_len, guidance, taste, edits),
+                              settings, parse=parse_both, tier="final")
         for f in final:
             if not 1 <= f["id"] <= len(cands):
                 continue
@@ -403,8 +474,10 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
                 not _overlaps(p, [(k["start"], k["end"]) for k in kept]):
             kept.append(p)
     chosen = kept
+    made = build_edits(found_edits, cands, words, duration, edits) if found_edits else []
+    report["edits"] = len(made)
     if cancel() or not chosen:
-        return chosen[:n], provider, report
+        return chosen[:n] + made, provider, report
 
     # critic: weak picks go to the back and are replaced by spares; they are only used when
     # there aren't enough strong ones (then flagged, so you see the critic's doubt).
@@ -444,4 +517,4 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
     for p in chosen:
         p.pop("quoted", None)
         p.pop("verdict", None)
-    return chosen, provider, report
+    return chosen + made, provider, report
