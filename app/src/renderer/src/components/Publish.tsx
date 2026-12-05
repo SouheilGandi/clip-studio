@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, CheckCircle2, Copy, Film, Lightbulb, Loader2, PackageCheck, ShieldAlert, Sparkles, Users, X } from 'lucide-react'
 import { ALL_PLATFORMS, Api, Campaign, Clip, Job, Platform, PostTexts, RuleCheck, targetsOf } from '@/lib/api'
 import { ClipPosts, PLATFORM_DOT, PLATFORM_LABEL } from '@/components/Posting'
@@ -123,7 +123,24 @@ export function PlatformsPanel({ api, clip, job, tick }: { api: Api; clip: Clip;
   const cur = targets.includes(tab) ? tab : targets[0]
 
   const saved = JSON.stringify(clip.post ?? EMPTY)
-  useEffect(() => { setPost(clip.post ?? EMPTY) }, [clip.id, saved]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The server's texts come back after every save (and after "Write with AI"). Take them only
+  // when nothing typed here is still unsaved, so letters typed while a save runs aren't undone.
+  const postRef = useRef(post)
+  postRef.current = post
+  const synced = useRef({ id: clip.id, text: saved })
+  useEffect(() => {
+    const local = JSON.stringify(postRef.current)
+    if (synced.current.id !== clip.id || local === synced.current.text) setPost(clip.post ?? EMPTY)
+    synced.current = { id: clip.id, text: saved }
+  }, [clip.id, saved]) // eslint-disable-line react-hooks/exhaustive-deps
+  // moving to another clip saves what is still unsaved on this one
+  useEffect(() => {
+    const id = clip.id
+    return () => {
+      if (synced.current.id === id && JSON.stringify(postRef.current) !== synced.current.text)
+        api.setPost(id, postRef.current).catch(() => {})
+    }
+  }, [api, clip.id])
   const dirty = JSON.stringify(post) !== saved
   // saved by itself a moment after you stop typing
   useEffect(() => {

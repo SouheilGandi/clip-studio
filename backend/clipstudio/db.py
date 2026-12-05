@@ -99,6 +99,8 @@ MIGRATIONS = [
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
+# clip statuses that still need a render when a job runs (again)
+UNFINISHED_CLIP = ("pending", "rendering", "failed")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
@@ -146,6 +148,20 @@ class DB:
         with self._lock:
             self.conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", (*fields.values(), job_id))
             self.conn.commit()
+
+    def merge_job_options(self, job_id: int, update=None, **values) -> dict:
+        """Change some keys of a job's options in one locked read-modify-write, so threads
+        (cleanup, export, AI usage, key names) can't overwrite each other's keys.
+        `update(options) -> dict of new keys` computes values from the current options."""
+        with self._lock:
+            job = self.job(job_id)
+            if not job:
+                return {}
+            opts = dict(job.get("options") or {})
+            opts.update(update(opts) if update else {})
+            opts.update(values)
+            self.update_job(job_id, options=opts)
+            return opts
 
     def job(self, job_id: int) -> dict | None:
         with self._lock:

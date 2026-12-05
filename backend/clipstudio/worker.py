@@ -20,7 +20,7 @@ from .campaigns import apply_campaign, normalize_rules, style_defaults
 from . import problems
 from .ai import ask, build_prompt, learn, pick_clips, picker, signals, usage
 from .ai.base import ProviderError
-from .db import ACTIVE, DB
+from .db import ACTIVE, DB, UNFINISHED_CLIP
 from .events import EventHub
 from .settings import Settings
 
@@ -60,6 +60,7 @@ class JobQueue:
         self._lock = threading.Lock()
         self._framing_locks: dict[str, threading.Lock] = {}
         self._x_lock = threading.Lock()  # one X version render at a time
+        self._clip_locks: dict[int, threading.RLock] = {}  # one render of the same clip at a time
         self._last_emit: dict[int, float] = {}
         self._stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=max(1, int(settings.get()["parallel_jobs"])),
@@ -89,9 +90,7 @@ class JobQueue:
         """Delete source videos of projects exported more than cleanup_days ago."""
         done = publish.cleanup_sources(self.db.jobs(), float(self.settings.get().get("cleanup_days") or 0))
         for jid in done:
-            job = self.db.job(jid)
-            if job:
-                self.db.update_job(jid, options={**job["options"], "source_deleted": True})
+            if self.db.merge_job_options(jid, source_deleted=True):
                 self._emit_job(jid)
         return done
 
@@ -176,7 +175,7 @@ class JobQueue:
         if not job:
             raise KeyError("job not found")
         names = publish.clean_names(names)
-        self.db.update_job(jid, options={**(job.get("options") or {}), "key_names": names})
+        self.db.merge_job_options(jid, key_names=names)
         self._emit_job(jid)
         self.hub.publish({"type": "clips", "job_id": jid})
         return names
@@ -296,8 +295,7 @@ class JobQueue:
         for c, job in picked:
             self.db.update_clip(c["id"], exported_at=now)
         for jid in {job["id"] for _c, job in picked}:
-            job = self.db.job(jid)
-            self.db.update_job(jid, options={**job["options"], "exported_at": now})
+            self.db.merge_job_options(jid, exported_at=now)
             self.hub.publish({"type": "clips", "job_id": jid})
         return {"folder": str(dest), "count": len(files), "posts_failed": failed_posts, "rendered": rendered}
 
@@ -800,11 +798,11 @@ class JobQueue:
 
     def pick_more(self, jid: int, count: int = 3) -> None:
         job = self.db.job(jid)
-        if not job or job["status"] in ACTIVE or jid in self._running:
-            raise ValueError("job is busy")
-        if not job.get("workdir") or not (Path(job["workdir"]) / "transcript.json").exists():
+        if not job or not job.get("workdir") or not (Path(job["workdir"]) / "transcript.json").exists():
             raise ValueError("job has no transcript yet")
-        with self._lock:
+        with self._lock:  # check and claim together, so a double click can't start it twice
+            if job["status"] in ACTIVE or jid in self._running:
+                raise ValueError("job is busy")
             self._running.add(jid)
             self._cancel.discard(jid)
         self.pool.submit(self._pick_more_safe, jid, max(1, min(int(count), 10)))
@@ -846,7 +844,17 @@ class JobQueue:
 
     EDIT_KEYS = ("start", "end", "title", "style", "captions", "layout", "overlays")
 
+    def _clip_lock(self, cid: int) -> threading.RLock:
+        with self._lock:
+            return self._clip_locks.setdefault(cid, threading.RLock())
+
     def _render_one(self, cid: int, cancel=lambda: False, status: str = "ready") -> None:
+        # export, the publisher and the editor can ask for the same clip at once: they would
+        # write the same output and temp files
+        with self._clip_lock(cid):
+            self._render_one_locked(cid, cancel, status)
+
+    def _render_one_locked(self, cid: int, cancel, status: str) -> None:
         c = self.db.clip(cid)
         assert c is not None
         job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
@@ -1024,7 +1032,11 @@ class JobQueue:
             if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
                 continue  # source already cleaned up: export the last render
             try:
-                self._render_one(cid, status=c["status"] if c["status"] in ("approved", "rejected") else "ready")
+                with self._clip_lock(cid):
+                    c = self.db.clip(cid)
+                    if not c or not c.get("needs_render"):
+                        continue  # rendered meanwhile (editor, publisher)
+                    self._render_one(cid, status=c["status"] if c["status"] in ("approved", "rejected") else "ready")
                 n += 1
             except Exception as e:
                 problems.note_exception("export", clip_id=cid)
@@ -1060,14 +1072,15 @@ class JobQueue:
         now = meter.as_dict()
         if not now["calls"]:
             return
-        job = self.db.job(jid) or {}
-        o = job.get("options") or {}
-        total = usage.Meter(o.get("ai_usage"))
-        total.calls += now["calls"]; total.input += now["input"]; total.cache_write += now["cache_write"]
-        total.cache_read += now["cache_read"]; total.output += now["output"]; total.cost += now["cost"]
-        for m, k in now["models"].items():
-            total.models[m] = total.models.get(m, 0) + k
-        self.db.update_job(jid, options={**o, "ai_usage": total.as_dict(), "ai_usage_last": now})
+
+        def add_usage(o: dict) -> dict:
+            total = usage.Meter(o.get("ai_usage"))
+            total.calls += now["calls"]; total.input += now["input"]; total.cache_write += now["cache_write"]
+            total.cache_read += now["cache_read"]; total.output += now["output"]; total.cost += now["cost"]
+            for m, k in now["models"].items():
+                total.models[m] = total.models.get(m, 0) + k
+            return {"ai_usage": total.as_dict(), "ai_usage_last": now}
+        self.db.merge_job_options(jid, add_usage)
         log(f"AI picking used {usage.short(now)}")
 
     def _pick_with(self, jid, job, workdir, src, segs, duration, opts, guidance, n, avoid, cancel,
@@ -1209,7 +1222,7 @@ class JobQueue:
         s = self.settings.get()
         job = self.db.job(jid)
         assert job is not None
-        opts, render_opts, guidance = self._options(job)
+        opts, _render_opts, guidance = self._options(job)
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         work_root = Path(s["work_dir"])
         work_root.mkdir(parents=True, exist_ok=True)
@@ -1249,12 +1262,18 @@ class JobQueue:
             duration = json.loads(meta_path.read_text(encoding="utf-8"))["duration"]
         else:
             self._set(jid, status="transcribing", progress=0, message="waiting for the GPU")
-            with self.gpu_lock:
+            # wait for the GPU in short steps so Cancel works while another job transcribes
+            while not self.gpu_lock.acquire(timeout=0.5):
+                if cancel():
+                    raise engine.Cancelled()
+            try:
                 if cancel():
                     raise engine.Cancelled()
                 segs, duration, lang, device = engine.transcribe(
                     src, opts["whisper_model"], opts.get("language"), opts["device"],
                     self._progress(jid, "transcribing"), cancel)
+            finally:
+                self.gpu_lock.release()
             tr_path.write_text(json.dumps(segs, ensure_ascii=False, indent=1), encoding="utf-8")
             meta_path.write_text(json.dumps({"duration": duration, "language": lang, "device": device}),
                                  encoding="utf-8")
@@ -1268,9 +1287,8 @@ class JobQueue:
                               int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"]),
                               guidance=guidance)
         (workdir / "transcript_for_claude.txt").write_text(prompt, encoding="utf-8")  # manual backup
-        if picks_path.exists():
-            picks = json.loads(picks_path.read_text(encoding="utf-8"))
-        else:
+        picks = json.loads(picks_path.read_text(encoding="utf-8")) if picks_path.exists() else []
+        if not picks:  # no saved picks (or an empty list from an older run): ask the AI
             if cancel():
                 raise engine.Cancelled()
             self._set(jid, status="picking", progress=0, message="asking the AI for the best moments")
@@ -1285,52 +1303,42 @@ class JobQueue:
             picks = [p for p in picks if p["start"] < duration]
             for p in picks:
                 p["end"] = min(p["end"], duration)
+            if not picks:
+                raise RuntimeError("the AI found no usable moments in this video")
             picks_path.write_text(json.dumps(picks, ensure_ascii=False, indent=1), encoding="utf-8")
             self._set(jid, provider=provider)
 
         # 4. render ------------------------------------------------------
-        clip_ids = self.db.replace_clips(jid, picks)
-        clips_dir = workdir / "clips"
+        # A job that already has clips (resumed after a restart, "pick more", Retry) keeps them:
+        # only clips that never finished are rendered, so approvals, edits and posts survive.
+        existing = self.db.clips(jid)
+        if not existing:
+            self.db.replace_clips(jid, picks)
+            existing = self.db.clips(jid)
+        todo = [c for c in existing if c["status"] in UNFINISHED_CLIP]
         failures = 0
-        for n, (cid, p) in enumerate(zip(clip_ids, picks), 1):
+        for n, c in enumerate(todo, 1):
             if cancel():
                 raise engine.Cancelled()
-            self._set(jid, status="rendering", progress=(n - 1) / len(picks),
-                      message=f"rendering clip {n} of {len(picks)}")
-            name = f"{n:02d}_{engine.slug(p.get('title') or 'clip')}.mp4"
-            self.db.update_clip(cid, status="rendering")
-            if p.get("edit"):
-                try:
-                    self._set(jid, message=f"stitching edit {n} of {len(picks)} (moments + transitions)")
-                    self._render_one(cid, cancel)
-                except engine.Cancelled:
-                    self.db.update_clip(cid, status="pending")
-                    raise
-                except Exception as e:
-                    failures += 1
-                    problems.note_exception("edit render", clip_id=cid)
-                    self.db.update_clip(cid, status="failed", error=str(e)[:500])
-                self.hub.publish({"type": "clips", "job_id": jid})
-                continue
+            kind = "edit" if c.get("edit") else "clip"
+            self._set(jid, status="rendering", progress=(n - 1) / len(todo),
+                      message=f"rendering {kind} {n} of {len(todo)}"
+                              + (" (moments + transitions)" if c.get("edit") else " (faces, speakers, captions)"))
+            self.db.update_clip(c["id"], status="rendering")
             try:
-                clip = self.db.clip(cid) or {"job_id": jid, "start": p["start"], "end": p["end"]}
-                self._set(jid, message=f"framing clip {n} of {len(picks)} (faces, speakers, shots)")
-                an = self.framing(clip, cancel, self.db.job(jid))
-                self._set(jid, message=f"rendering clip {n} of {len(picks)}")
-                engine.render_clip(src, segs, p["start"], p["end"], p.get("title", ""),
-                                   clips_dir / name, self._clip_render_opts(clip, render_opts, an), cancel,
-                                   style=(st := self.style_for({"job_id": jid}, job)), fonts=self.fonts, analysis=an,
-                                   upscaler=self.tools, **self._motion_args(clip, st))
-                self.db.update_clip(cid, status="ready", path=str(clips_dir / name), error=None)
+                self._render_one(c["id"], cancel)
             except engine.Cancelled:
-                self.db.update_clip(cid, status="pending")
+                self.db.update_clip(c["id"], status="pending")
                 raise
             except Exception as e:
                 failures += 1
-                self.db.update_clip(cid, status="failed", error=str(e)[:500])
+                problems.note_exception(f"{kind} render", clip_id=c["id"])
+                self.db.update_clip(c["id"], status="failed", error=str(e)[:500])
             self.hub.publish({"type": "clips", "job_id": jid})
-        if failures == len(picks):
+        if todo and failures == len(todo):
             raise RuntimeError("every clip failed to render")
+        picks = [c for c in self.db.clips(jid)]
+        failures = sum(1 for c in picks if c["status"] == "failed")
         n_ed = sum(1 for p in picks if p.get("edit"))
         msg = (f"{len(picks) - failures} clips ready" + (f" ({n_ed} edit{'' if n_ed == 1 else 's'})" if n_ed else "")
                + (f", {failures} failed" if failures else ""))

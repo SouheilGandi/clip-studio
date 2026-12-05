@@ -305,3 +305,9 @@ def test_critic_off_brief_caps_the_score():
     lost = next(p for p in picks if p["title"] == "He lost it all")
     assert lost["scorecard"]["marks"]["rules"] == 3 and lost["score"] <= 55
     assert picks[-1]["title"] == "He lost it all" or picks[0]["score"] >= lost["score"]
+
+
+def test_off_brief_cap_holds_even_with_hot_signals():
+    from clipstudio.ai.picker import OFF_BRIEF_CAP, score_of
+    marks = {"hook": 10, "payoff": 10, "standalone": 10, "emotion": 10, "reach": 10, "rules": 2}
+    assert score_of(marks, rules=True, hot=1.0) == OFF_BRIEF_CAP

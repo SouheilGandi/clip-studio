@@ -307,6 +307,8 @@ def clip_text(words: list[dict], s: float, e: float) -> str:
 
 
 # ----------------------------------------------------------------- scoring
+OFF_BRIEF_CAP = 55  # highest score a clip that misses the campaign brief can get
+
 def score_of(marks: dict, rules: bool, hot: float = 0.0) -> int | None:
     weights = dict(WEIGHTS)
     if rules:
@@ -314,10 +316,10 @@ def score_of(marks: dict, rules: bool, hot: float = 0.0) -> int | None:
     got = {k: w for k, w in weights.items() if k in marks}
     if len(got) < 3:
         return None
-    total = sum(marks[k] * w for k, w in got.items()) / (10 * sum(got.values())) * 100
+    total = sum(marks[k] * w for k, w in got.items()) / (10 * sum(got.values())) * 100 + 5 * hot
     if rules and marks.get("rules", 10) <= 3:
-        total = min(total, 55)  # off-brief clips never outrank clips that deliver the campaign
-    return max(0, min(100, int(round(total + 5 * hot))))
+        total = min(total, OFF_BRIEF_CAP)  # off-brief clips never outrank clips that deliver the campaign
+    return max(0, min(100, int(round(total))))
 
 
 def _iou(a: dict, b: dict) -> float:
@@ -503,7 +505,7 @@ def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len:
                 marks = p["scorecard"].setdefault("marks", {})
                 marks["rules"] = min(marks.get("rules", 3), 3)
                 p["score"] = score_of(marks, rules, max(p["scorecard"].get("signals", {}).values(), default=0)) \
-                    if len(marks) >= 3 else min(p["score"] or 55, 55)
+                    if len(marks) >= 3 else min(OFF_BRIEF_CAP if p["score"] is None else p["score"], OFF_BRIEF_CAP)
             if not keep:
                 p["scorecard"]["flagged"] = True
             (good if keep else weak).append(p)

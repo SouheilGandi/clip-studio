@@ -76,13 +76,28 @@ class ClaudeCodeProvider(Provider):
     def _run(cmd: list[str], prompt: str, timeout: int) -> subprocess.CompletedProcess:
         # Empty working folder: the CLI has nothing to read or change, it only answers.
         with tempfile.TemporaryDirectory(prefix="clipstudio_claude_") as cwd:
-            try:
-                return subprocess.run(cmd, input=prompt, capture_output=True, text=True,
-                                      encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
-            except subprocess.TimeoutExpired:
-                raise ProviderError(f"Claude Code timed out after {timeout}s")
-            except OSError as e:
-                raise ProviderError(f"could not start Claude Code: {e}")
+            return _call(cmd, prompt, timeout, cwd)
+
+
+def _call(cmd: list[str], prompt: str, timeout: int, cwd: str) -> subprocess.CompletedProcess:
+    """Run the CLI once. The process is tracked like ffmpeg/yt-dlp, so quitting the app stops it,
+    and on a timeout its whole tree is killed (on Windows `claude` can be a .cmd wrapper whose
+    child would otherwise keep running and hold the pipes open)."""
+    from .. import engine
+    try:
+        p = engine._track(subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", cwd=cwd))
+    except OSError as e:
+        raise ProviderError(f"could not start Claude Code: {e}")
+    try:
+        out, err = p.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        engine.kill_tree(p)
+        raise ProviderError(f"Claude Code timed out after {timeout}s")
+    finally:
+        engine._untrack(p)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def _unknown_option(res: subprocess.CompletedProcess) -> bool:

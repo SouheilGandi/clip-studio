@@ -241,8 +241,18 @@ def probe_fps(path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                         "stream=r_frame_rate", "-of", "csv=p=0", str(path)],
                        capture_output=True, text=True).stdout.strip()
-    n, d = (r.split("/") + ["1"])[:2]
-    return float(n) / float(d or 1)
+    return parse_rate(r)
+
+
+def parse_rate(r: str) -> float:
+    """ffprobe frame rate ("30000/1001", "25", "0/0", "") -> fps; 0.0 when unknown, so callers'
+    `or 30.0` fallbacks apply."""
+    n, d = (r.strip().split("/") + ["1"])[:2]
+    try:
+        n_f, d_f = float(n), float(d or 1)
+    except ValueError:
+        return 0.0
+    return n_f / d_f if d_f else 0.0
 
 
 def probe_duration(path) -> float:
@@ -354,7 +364,9 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
                     shots[str(k)] = o
             out["shots"] = shots
         if isinstance(d.get("cam"), dict):
-            out["cam"] = {k: _unit(d["cam"].get(k, 0)) for k in ("x", "y", "w", "h")}
+            cam = {k: _unit(d["cam"].get(k, 0)) for k in ("x", "y", "w", "h")}
+            if cam["w"] >= 0.02 and cam["h"] >= 0.02:  # an empty box would divide by zero later
+                out["cam"] = cam
         if isinstance(d.get("frame"), dict):
             out["frame"] = frame(d["frame"])
         if d.get("punches") is not None:
@@ -387,8 +399,11 @@ def logo_spec(opts: RenderOptions) -> Optional[dict]:
     return {"path": opts.logo, "w": opts.logo_scale, "opacity": opts.logo_opacity, "x": x, "y": y}
 
 
-def image_specs(opts: RenderOptions) -> list[dict]:
-    """Every image to burn in (campaign logo first, then the clip's overlays) as overlay specs."""
+def image_specs(opts: RenderOptions, to_out: Optional[Callable[[float], float]] = None) -> list[dict]:
+    """Every image to burn in (campaign logo first, then the clip's overlays) as overlay specs.
+    `to_out` maps an overlay time (seconds from the clip start) to output seconds, so timed
+    overlays follow clean-up cuts; without it the fixed `pad` lead is assumed."""
+    to_out = to_out or (lambda t: t + opts.pad)
     out = []
     logo = logo_spec(opts)
     if logo:
@@ -401,8 +416,8 @@ def image_specs(opts: RenderOptions) -> list[dict]:
         spec = {"path": p, "w": float(o.get("w", 0.3)), "opacity": float(o.get("opacity", 1.0)),
                 "x": f"{cx * OUT_W:.0f}-w/2", "y": f"{cy * OUT_H:.0f}-h/2"}
         if o.get("s") is not None or o.get("e") is not None:
-            s0 = float(o.get("s") or 0) + opts.pad
-            e0 = float(o["e"]) + opts.pad if o.get("e") is not None else 1e6
+            s0 = max(0.0, to_out(float(o.get("s") or 0)))
+            e0 = to_out(float(o["e"])) if o.get("e") is not None else 1e6
             spec["enable"] = f"between(t,{s0:.2f},{e0:.2f})"
         out.append(spec)
     return out
@@ -627,19 +642,19 @@ def camera_commands(an: dict, path: list, s: float, dur: float, fps: float,
     cw, ch = reframe.crop_size(an, zoom)
     pw, ph = _even(cw * W), _even(ch * H)
     spans = keeps or [(s, s + dur)]
-    lines, last, out_t = [], None, 0.0
+    lines, last, base = [], None, 0.0
     step = 1.0 / max(1.0, fps)
     for a, b in spans:
-        t = a
-        while t < b:
+        k = 0
+        while (t := a + k * step) < b:
             x, y, _, _ = reframe.window_at(an, path, t, zoom)
             px = int(_clamp(x * W, 0, W - pw)) // 2 * 2
             py = int(_clamp(y * H, 0, H - ph)) // 2 * 2
             if (px, py) != last:
-                lines.append(f"{out_t:.4f} {target} x {px}, {target} y {py};")
+                lines.append(f"{base + (t - a):.4f} {target} x {px}, {target} y {py};")
                 last = (px, py)
-            t += step
-            out_t += step
+            k += 1
+        base += b - a  # output time of the next span: exact, not rounded up to whole frames
     return "\n".join(lines) + "\n"
 
 
@@ -683,7 +698,7 @@ def upscale_video(video: Path, folder: Path, cancel: Callable[[], bool] = lambda
         src_dir, dst_dir = work / "in", work / "out"
         src_dir.mkdir(parents=True, exist_ok=True)
         dst_dir.mkdir(parents=True, exist_ok=True)
-        fps = probe_fps(video)
+        fps = probe_fps(video) or 30.0
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-qscale:v", "2", src_dir / "%08d.jpg"], cancel)
         _run([exe, "-i", src_dir, "-o", dst_dir, "-n", "realesr-animevideov3", "-s", "2", "-f", "jpg"], cancel,
              cwd=exe.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -836,6 +851,24 @@ def with_watermark(ass: str, opts: RenderOptions, frame: tuple[int, int], style:
                                 opts.watermark_pos, frame, (style or {}).get("font") or opts.font)
 
 
+def _encode(cmd: list, audio: list, opts: RenderOptions, out_path: Path, cancel: Callable[[], bool]) -> None:
+    """Final encode (run in out_path's folder) into a temp file that replaces `out_path` only once
+    it is complete, so a failed or cancelled re-render keeps the last good video. NVENC first,
+    x264 when the GPU encoder fails (GPU busy, old driver)."""
+    out = out_path.parent
+    part = f"_{out_path.stem}_new.mp4"
+    try:
+        try:
+            _run([*cmd, *video_encoder(opts), *audio, part], cancel, cwd=out)
+        except RuntimeError:
+            if video_encoder(opts)[1] != "h264_nvenc":
+                raise
+            _run([*cmd, *video_encoder(opts, allow_gpu=False), *audio, part], cancel, cwd=out)
+        (out / part).replace(out_path)
+    finally:
+        (out / part).unlink(missing_ok=True)
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
@@ -920,7 +953,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 an = {**an, "W": an["W"] * 2, "H": an["H"] * 2}
         # one chain per stretch of the same layout, joined back together
         segments = _out_segments(plan, s, keeps)
-        fps = probe_fps(tmp)
+        fps = probe_fps(tmp) or 30.0
         paths: dict = {}
         chains = []
         n = len(segments)
@@ -950,8 +983,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             layout = chains[0]
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark or cards) else "null"
-        final = out_path.name
-        specs = image_specs(opts)
+        specs = image_specs(opts, lambda rel: local(start + rel))
         spec = hook_emoji_spec(hook_emojis, style, out / f"_{stem}_emoji.png", bool(hook_words))
         if spec:
             specs.append(spec)
@@ -970,12 +1002,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             amap = ["-map", "[aout]"]
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, *extra, "-filter_complex", graph,
                "-map", "[v]", *amap, "-shortest"]
-        try:
-            _run([*cmd, *video_encoder(opts), *audio, final], cancel, cwd=out)
-        except RuntimeError:
-            if video_encoder(opts)[1] != "h264_nvenc":
-                raise
-            _run([*cmd, *video_encoder(opts, allow_gpu=False), *audio, final], cancel, cwd=out)  # GPU busy / old driver
+        _encode(cmd, audio, opts, out_path, cancel)
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
@@ -1061,12 +1088,7 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
                "-map", "[v]", "-map", "0:a?", *(["-shortest"] if logo else [])]
         audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-        try:
-            _run([*cmd, *video_encoder(opts), *audio, out_path.name], cancel, cwd=out)
-        except RuntimeError:
-            if video_encoder(opts)[1] != "h264_nvenc":
-                raise
-            _run([*cmd, *video_encoder(opts, allow_gpu=False), *audio, out_path.name], cancel, cwd=out)
+        _encode(cmd, audio, opts, out_path, cancel)
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
