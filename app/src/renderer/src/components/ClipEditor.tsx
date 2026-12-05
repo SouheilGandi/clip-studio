@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check as Check2, FolderOpen, ImagePlus, Loader2, Music, Pause, Play, Plus, RotateCcw, ScanFace, Trash2, X } from 'lucide-react'
-import { Api, CamBox, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, FontInfo, Framing, LayoutMode, MotionMode, Overlay, SfxName, ShotMode, StylePreset } from '@/lib/api'
+import { Api, CamBox, Media, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, FontInfo, Framing, LayoutMode, MotionMode, Overlay, SfxName, ShotMode, StylePreset } from '@/lib/api'
 import { facesAt, fillWindow, fitGeometry, FIT_ZOOM, gameWindow, OUT_H, OUT_W, Spec, specAt, Src, Win } from '@/lib/framing'
 import { cn, fmtTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -201,9 +201,9 @@ export function splitHook(title: string) {
   return { emojis, words: title.replace(EMOJI, '').replace(/\s+/g, ' ').trim() }
 }
 
-export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
+export function LivePreview({ api, media, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
   layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef }: {
-  api: Api; jobId: number; campaignId: number | null; logoVersion?: number
+  api: Api; media: Media; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
   selectedOverlay?: number | null; onSelectOverlay?: (i: number | null) => void
@@ -239,7 +239,8 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   // The editor plays a light 720p copy of the clip's range (+ padding), not the original
   // download (often 4K and hours long): decoding that 60 times a second made the screen lag and
   // the sound drift. Times in the copy start at `from`, so every read/seek goes through base.
-  const [proxy, setProxy] = useState<{ job: number; url: string; from: number; to: number } | null>(null)
+  const jobId = media.key // which video is playing (a project's source, or an edit's own video)
+  const [proxy, setProxy] = useState<{ job: string; url: string; from: number; to: number } | null>(null)
   const prox = proxy && proxy.job === jobId ? proxy : null
   const base = useRef(0)
   base.current = prox ? prox.from : 0
@@ -250,7 +251,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   }
   const resume = useRef<{ t: number; play: boolean } | null>(null)
   // the original is only played if the copy can't be made (or takes over 15 s the first time)
-  const [fallbackJob, setFallbackJob] = useState<number | null>(null)
+  const [fallbackJob, setFallbackJob] = useState<string | null>(null)
   const useOriginal = !prox && fallbackJob === jobId
   useEffect(() => {
     if (prox) return
@@ -261,7 +262,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
     if (prox && prox.from <= Math.max(0, s0 - 0.5) && prox.to >= s1 - 0.05) return
     let gone = false
     const id = setTimeout(() => {
-      api.previewRange(jobId, s0, s1).then((p) => {
+      media.preview(s0, s1).then((p) => {
         if (gone) return
         const v = video.current
         resume.current = { t: now(), play: !!v && !v.paused }
@@ -500,6 +501,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
   const words = line ? wordsOf(line).filter((w) => !(style.cut_fillers && isFiller(w.w))) : []
   const active = words.findIndex((w, i) => t >= w.s && t < (words[i + 1]?.s ?? w.e + 0.15))
   const showTitle = look.show_title && title && t - s0 < style.title_duration
+  const card = (look.cards ?? []).find((c) => t >= c.t && t < c.t + 1.2)
   const hook = splitHook(title)
   const logo = look.logo && campaignId != null ? look.logo : null
 
@@ -528,7 +530,7 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
     <div style={{ width }} className="select-none">
       <div className="relative overflow-hidden rounded-xl border border-line bg-black" style={{ width, height }}>
         {/* kept in the page (not display:none) so the browser keeps decoding frames in step with the sound */}
-        <video ref={video} src={prox ? api.fileUrl(prox.url) : useOriginal ? api.sourceUrl(jobId) : undefined} preload="auto" muted={false}
+        <video ref={video} src={prox ? api.fileUrl(prox.url) : useOriginal ? media.source : undefined} preload="auto" muted={false}
           className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" playsInline onLoadedMetadata={onLoaded}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
@@ -597,6 +599,14 @@ export function LivePreview({ api, jobId, campaignId, logoVersion, start, end, t
               onChange={(n) => onOverlays?.(overlays.map((x, j) => (j === i ? n : x)))} />
           )
         })}
+        {card && (
+          <div className="pointer-events-none absolute inset-x-0 flex -translate-y-1/2 justify-center" style={{ top: 0.36 * height }}>
+            <span key={card.t} className="animate-[cs-card_240ms_ease-out]" style={{
+              fontFamily: `"${style.title_font}", sans-serif`, fontWeight: 900, fontSize: 0.085 * OUT_H * k, color: '#fff',
+              WebkitTextStroke: `${Math.max(2, 10 * k)}px #000`, paintOrder: 'stroke fill', lineHeight: 1
+            }}>{card.text}</span>
+          </div>
+        )}
         {style.progress && style.progress !== 'none' && (
           <div className="pointer-events-none absolute left-0" style={{
             [style.progress === 'top' ? 'top' : 'bottom']: 0, height: Math.max(2, style.progress_height * k),
@@ -852,8 +862,8 @@ const MODES: { id: LayoutMode; label: string; hint: string }[] = [
 const modeName = (m: string) => MODES.find((x) => x.id === m)?.label ?? m
 
 /** Source frame with a box you drag/resize to mark the streamer's webcam. */
-function CamPicker({ api, jobId, at, cam, onChange }: {
-  api: Api; jobId: number; at: number; cam: CamBox; onChange: (c: CamBox) => void
+function CamPicker({ source, at, cam, onChange }: {
+  source: string; at: number; cam: CamBox; onChange: (c: CamBox) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   // one video element for good: changing its src while the clip plays reloaded it several
@@ -882,7 +892,7 @@ function CamPicker({ api, jobId, at, cam, onChange }: {
   }
   return (
     <div ref={box} className="relative overflow-hidden rounded-lg border border-line bg-black" style={{ aspectRatio: ratio }}>
-      <video ref={vid} src={api.sourceUrl(jobId)} muted preload="auto" className="block h-full w-full"
+      <video ref={vid} src={source} muted preload="auto" className="block h-full w-full"
         onLoadedMetadata={(e) => {
           const v = e.currentTarget
           if (v.videoWidth && v.videoHeight) setRatio(v.videoWidth / v.videoHeight)
@@ -899,8 +909,8 @@ function CamPicker({ api, jobId, at, cam, onChange }: {
   )
 }
 
-export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange, framing, framingBusy, pickFace, onPickFace, onApplyAll, applying, sourceHeight, range }: {
-  api: Api; jobId: number; clipId: number; at: number; layout: ClipLayout; channel: string | null; onChange: (l: ClipLayout) => void
+export function LayoutPanel({ api, source, clipId, at, layout, channel, onChange, framing, framingBusy, pickFace, onPickFace, onApplyAll, applying, sourceHeight, range }: {
+  api: Api; source: string; clipId: number; at: number; layout: ClipLayout; channel: string | null; onChange: (l: ClipLayout) => void
   framing: Framing | null; framingBusy: boolean; pickFace: boolean; onPickFace: (on: boolean) => void
   onApplyAll: () => void; applying: boolean; sourceHeight: number; range: [number, number]
 }) {
@@ -1070,7 +1080,7 @@ export function LayoutPanel({ api, jobId, clipId, at, layout, channel, onChange,
             </Button>
             <span className="text-xs text-muted">{note ?? 'Drag the box over the streamer\'s webcam, drag its corner to resize.'}</span>
           </div>
-          <CamPicker api={api} jobId={jobId} at={at} cam={layout.cam ?? { x: 0.65, y: 0.02, w: 0.33, h: 0.33 }}
+          <CamPicker source={source} at={at} cam={layout.cam ?? { x: 0.65, y: 0.02, w: 0.33, h: 0.33 }}
             onChange={(cam) => onChange({ ...layout, cam })} />
           {spec.mode === 'split' && <>
             <Slider label="Webcam height" value={Math.round(layout.split * 100)} min={20} max={70} suffix="%"

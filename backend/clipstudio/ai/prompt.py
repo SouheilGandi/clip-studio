@@ -80,9 +80,37 @@ Reply with ONLY a JSON array, nothing else:
   "why": "...", "marks": {{"hook": 8, "payoff": 7, "standalone": 9, "emotion": 6, "reach": 7{rules_eg}}},
   "reasons": {{"hook": "...", "payoff": "...", "standalone": "...", "emotion": "...", "reach": "..."{rules_reason}}},
   "keep": true, "doubt": "..."{rules_fit}}}]
-
+{edits}
 CANDIDATES (video length {dur}):
 """
+
+EDITS = """
+EDITS: also build {ask} edit(s). An edit is ONE short video stitched from 2-6 moments of this video,
+joined with transitions. Two kinds:
+- "compilation": moments on one theme in a row (funniest, craziest, every time X happens), strongest last.
+- "story": moments that only make full sense together, e.g. a setup early in the video and its payoff
+  much later, or a claim and the moment it is proven wrong. Order them to tell the story best.
+Each moment is 3-15 s, taken from inside any candidate's excerpt (also ones you did not choose as clips),
+and starts and ends on full sentences, quoted exactly like clip boundaries. The whole edit is 20-40 s,
+never over 60 s. Every moment after the first gets a "transition" into it, chosen to fit the mood:
+fade (calm), dip (time passes), swipe (quick next), zoom (punchy reveal) or flash (hype / impact).
+Only make an edit when the moments truly belong together{none}.
+Add each edit as one more item of the SAME array:
+{{"edit": "story", "title": "3-7 word hook", "why": "why these moments belong together", "score": 78,
+  "moments": [{{"id": 2, "start": 85.0, "end": 93.5, "start_quote": "...", "end_quote": "..."}},
+              {{"id": 7, "start": 1210.2, "end": 1221.0, "start_quote": "...", "end_quote": "...", "transition": "zoom"}}]}}
+"score" = 0-100 like the clips. "id" = the candidate the moment comes from.
+"""
+
+
+def edits_block(want) -> str:
+    """The edits part of the ranking prompt. `want` = "auto" (AI decides, maybe none) or a number."""
+    if want in (None, 0, "0"):
+        return ""
+    if want == "auto":
+        return EDITS.format(ask="0 to 3", none=": if nothing links well, make none")
+    n = max(1, min(3, int(want)))
+    return EDITS.format(ask=f"exactly {n}", none=" (fewer only if they truly don't)")
 
 CRITIC = """You are a harsh critic reviewing short-form clips before they are posted. For each clip
 below (its exact words are shown), decide if it is worth posting. Drop a clip if ANY is true:
@@ -117,9 +145,9 @@ def scan_prompt(lines: str, part: str, duration: str, k: int, min_len: int, max_
 
 
 def final_prompt(candidates: str, duration: str, n: int, min_len: int, max_len: int,
-                 guidance: str = "", taste: str = "") -> str:
+                 guidance: str = "", taste: str = "", edits=None) -> str:
     r = bool(guidance.strip())
-    return FINAL.format(n=n, good=GOOD_CLIP, guidance=_guidance(guidance), taste=taste,
+    return FINAL.format(n=n, good=GOOD_CLIP, guidance=_guidance(guidance), taste=taste, edits=edits_block(edits),
                         min_len=min_len, max_len=max_len, dur=duration,
                         rules_key=", rules (fits the campaign rules above)" if r else "",
                         rules_strict=("\nThe campaign rules come first: a clip that does not clearly deliver what they ask"

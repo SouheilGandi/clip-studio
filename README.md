@@ -60,6 +60,7 @@ Clip Studio automates the whole path from source video to posted clip, while kee
 - **Layouts:** auto (chosen per shot), follow the speaker, fixed framing, fit on blur, split screen (webcam over gameplay), two speakers stacked, picture-in-picture, and gameplay focus. Webcam boxes are detected and remembered per channel.
 - **Captions:** word-by-word highlighted captions with style presets, custom fonts, hook titles (with colour emoji), caption text editing, and optional removal of long pauses and filler words.
 - **Motion and sound:** zoom punches on the loudest moments snapped to word starts, synthesized sound effects, and background music with ducking under speech.
+- **Edits:** short videos stitched from 2-6 moments of a video, as compilations (with #3, #2, #1 number cards) or story recuts (a setup early on joined to its payoff much later), with fade, dip, swipe, zoom or flash transitions and audio crossfades. The AI proposes them in the same ranking call as clips (Upload: "AI decides" or 0-3), and you can build or reorder them yourself.
 - Image overlays, campaign logo and text watermark, and optional **AI upscaling** (Real-ESRGAN) for low-resolution sources with a before/after preview.
 - A live HTML preview mirrors the final render, so edits show instantly and the slow FFmpeg render runs only on export.
 

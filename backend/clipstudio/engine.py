@@ -841,14 +841,15 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 style: Optional[dict] = None, captions: Optional[list] = None,
                 fonts: Optional[Path] = None, analysis: Optional[dict] = None,
                 upscaler: Optional[Path] = None, punches: Optional[list] = None,
-                music: Optional[Path] = None) -> Path:
+                music: Optional[Path] = None, cards: Optional[list] = None) -> Path:
     """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
 
     `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
     caption lines (None = automatic), `fonts` a folder of font files for libass, `analysis`
     the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing,
     `upscaler` the folder for the Real-ESRGAN tool (opts.upscale), `punches` the zoom punch
-    times (source seconds, style["motion"]) and `music` the background music file."""
+    times (source seconds, style["motion"]) and `music` the background music file.
+    `cards` are an edit's number cards [{t, text}] (edits.cards, source seconds)."""
     from dataclasses import replace
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
@@ -907,9 +908,13 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         if bed is not None:
             motion.write_wav(out / bed_name, bed)
         hook_emojis, hook_words = styles.split_hook(title) if opts.title else ([], "")
-        (out / ass_name).write_text(with_watermark(styles.build_ass(chunks, s, e, hook_words, style,
-                                                                    opts.captions), opts, (OUT_W, OUT_H), style),
-                                    encoding="utf-8")
+        ass = with_watermark(styles.build_ass(chunks, s, e, hook_words, style, opts.captions),
+                             opts, (OUT_W, OUT_H), style)
+        if cards:
+            from . import edits
+            ass = edits.add_cards(ass, [{**c, "t": local(c["t"]) + s} for c in cards if inside(c["t"])], s,
+                                  font=style.get("title_font") or opts.font)
+        (out / ass_name).write_text(ass, encoding="utf-8")
         if opts.upscale and upscaler is not None:
             if upscale_video(tmp, upscaler, cancel):  # the picture is now twice as big: same fractions, more pixels
                 an = {**an, "W": an["W"] * 2, "H": an["H"] * 2}
@@ -944,7 +949,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         else:
             layout = chains[0]
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
-        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark) else "null"
+        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark or cards) else "null"
         final = out_path.name
         specs = image_specs(opts)
         spec = hook_emoji_spec(hook_emojis, style, out / f"_{stem}_emoji.png", bool(hook_words))

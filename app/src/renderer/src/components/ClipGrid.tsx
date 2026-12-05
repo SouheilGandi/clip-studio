@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckSquare, Loader2, PackageCheck, RotateCcw, Send, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, CheckSquare, Layers, Loader2, PackageCheck, RotateCcw, Send, Square, X } from 'lucide-react'
 import { ACTIVE, Api, byScore, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
@@ -91,6 +91,14 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
         <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', DOT[clip.status])} title={STATUS[clip.status]} />
         <div className="min-w-0">
           <div className="line-clamp-2 text-[14px] font-semibold leading-snug">{clip.title || 'Untitled'}</div>
+          {clip.edit && (
+            <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-snug text-muted">
+              <span className="flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-1.5 py-px font-semibold text-accent">
+                <Layers size={10} /> {clip.edit.kind === 'story' ? 'Story edit' : 'Compilation'} · {clip.edit.parts.length}
+              </span>
+              {clip.why && <span className="line-clamp-2" title={clip.why}>{clip.why}</span>}
+            </div>
+          )}
           <div className="truncate text-[11px] text-dim">{clip.job_title || clip.job_source}</div>
         </div>
       </div>

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
-  Image as ImageIcon, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
+  Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
 } from 'lucide-react'
-import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, Framing, Job, Overlay, Segment } from '@/lib/api'
+import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Overlay, Segment, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PlatformsPanel, RuleChecks } from '@/components/Publish'
+import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/MomentStrip'
 import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
@@ -110,6 +111,16 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const [previewBox, width] = usePreviewWidth()
 
   const job = jobs.find((j) => j.id === clip?.job_id) ?? null
+  // the video this clip is cut from: the project's source, or an edit's own stitched video
+  const media = useMemo(() => (clip ? api.media(clip) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [api, clip?.id, clip?.job_id, JSON.stringify(clip?.edit?.parts ?? null)])
+  // edits: the moments being changed (applied together), and picking moments on the original video
+  const [editDraft, setEditDraft] = useState<ClipEdit | null>(null)
+  const [collect, setCollect] = useState<null | 'new' | 'add'>(null) // a drag on the timeline adds a moment
+  const [picked, setPicked] = useState<EditPart[]>([])                 // moments of a new edit
+  const [newKind, setNewKind] = useState<EditKind>('compilation')
+  const [editBan, setEditBan] = useState<string | null>(null)
   const pos = list.indexOf(clipId)
   const editable = !!clip && !['pending', 'rendering'].includes(clip.status)
 
@@ -265,11 +276,44 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     toast(`This look now applies to ${r.updated} clip${r.updated === 1 ? '' : 's'} and to future ones.`)
   })
 
-  // speech of the video, for the trim bar and the source timeline
+  // speech of the video, for the trim bar (an edit: its own words) and the source timeline
+  const [srcSegments, setSrcSegments] = useState<Segment[]>([])
   useEffect(() => {
     setSegments([])
-    if (job) api.transcript(job.id).then(setSegments).catch(() => {})
+    if (media) media.transcript().then(setSegments).catch(() => {})
+  }, [media?.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setSrcSegments([])
+    if (job) api.transcript(job.id).then(setSrcSegments).catch(() => {})
   }, [job?.id, api]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setEditDraft(clip?.edit ? { kind: clip.edit.kind, parts: clip.edit.parts } : null)
+    if (!clip?.edit && collect === 'add') setCollect(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clip?.id, clip?.edit?.kind, JSON.stringify(clip?.edit?.parts ?? null)])
+  useEffect(() => {
+    if (!job || !collect) return
+    api.editsAllowed(job.id).then((r) => setEditBan(r.rule)).catch(() => setEditBan(null))
+  }, [job?.id, collect, api]) // eslint-disable-line react-hooks/exhaustive-deps
+  const applyMoments = () => editDraft && act('moments', async () => {
+    await save()
+    await api.editClip(clipId, { edit: editDraft })
+    setCollect(null)
+    await reloadLook()
+    toast('Moments applied. The preview shows the new edit.')
+  })
+  const makeEdit = () => job && act('make-edit', async () => {
+    const c = await api.makeEdit(job.id, picked, newKind)
+    setPicked([]); setCollect(null); setSource(false)
+    toast('New edit added. It opens here when it is stitched.')
+    onOpen(c.id, [...list, c.id])
+  })
+  const addMoment = (s: number, e: number) => {
+    const p = newPart(s, e, job?.duration ?? 0)
+    if (e - s > p.e - p.s + 0.05) toast('Moments are at most 15 s, so this one was shortened.', { tone: 'info' })
+    if (collect === 'add') setEditDraft((d) => (d ? { ...d, parts: [...d.parts, p] } : d))
+    else setPicked((x) => [...x, p])
+  }
   useEffect(() => {
     if (source && srcVideo.current && doc) { srcVideo.current.currentTime = doc.start; setPlayhead(doc.start) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -292,7 +336,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const timelineClips = useMemo(() => jobClips, [jobClips])
+  const timelineClips = useMemo(() => jobClips.filter((c) => !c.edit), [jobClips]) // edits have no single range in the source
   // clean-up cuts, computed the same way as the export so the preview skips exactly those parts
   // framing analysis (faces, speakers, shots, bars) for the live preview; the first time takes a few seconds
   const [framing, setFraming] = useState<Framing | null>(null)
@@ -420,6 +464,15 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 pt-1">
               {!doc || !look ? <div className="space-y-3"><Skeleton className="h-9" /><Skeleton className="h-24" /><Skeleton className="h-16" /></div> : <>
                 {tab === 'clip' && <>
+                  {clip.edit && editDraft && (
+                    <div className="border-b border-line pb-4">
+                      <MomentStrip draft={editDraft} saved={clip.edit} duration={job?.duration ?? 0} busy={busy === 'moments'}
+                        adding={collect === 'add'} onChange={setEditDraft} onApply={applyMoments}
+                        onReset={() => setEditDraft({ kind: clip.edit!.kind, parts: clip.edit!.parts })}
+                        onAdd={() => { setCollect(collect === 'add' ? null : 'add'); setSource(true) }}
+                        onSeek={(t) => { setSource(true); setTimeout(() => { if (srcVideo.current) srcVideo.current.currentTime = t; setPlayhead(t) }, 50) }} />
+                    </div>
+                  )}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold">Hook title</span>
@@ -506,7 +559,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     onReset={() => act('reset-captions', async () => { await save(); await api.editClip(clipId, { reset_captions: true }); await reloadLook() })} />
                 </>}
                 {tab === 'layout' && job && (
-                  <LayoutPanel api={api} jobId={job.id} clipId={clipId} at={previewTime || doc.start + 1} layout={viewLayout ?? doc.layout}
+                  <LayoutPanel api={api} source={media!.source} clipId={clipId} at={previewTime || doc.start + 1} layout={viewLayout ?? doc.layout}
                     channel={look.channel} onChange={(l) => change({ layout: l }, 'layout')}
                     framing={framing} framingBusy={framingBusy} pickFace={pickFace} onPickFace={setPickFace}
                     onApplyAll={applyLayout} applying={busy === 'apply-layout'} sourceHeight={look.source_height}
@@ -532,7 +585,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
           <div ref={previewBox} className="flex min-h-0 flex-col items-center justify-center gap-4 rounded-3xl bg-stage p-5">
             {doc && look && job ? (
               <>
-                <LivePreview api={api} jobId={job.id} campaignId={look.campaign_id} logoVersion={logoVersion} width={width}
+                <LivePreview api={api} media={media!} campaignId={look.campaign_id} logoVersion={logoVersion} width={width}
                   start={doc.start} end={doc.end} title={doc.title} look={look} style={doc.style} captions={doc.lines}
                   layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
@@ -545,7 +598,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   }} />
                 {framingBusy && <p className="-mt-2 flex items-center gap-1.5 text-[11px] text-muted"><Loader2 size={11} className="animate-spin" /> Finding faces, speakers and shots…</p>}
                 <div className="w-full max-w-2xl">
-                  <TrimBar start={doc.start} end={doc.end} duration={job.duration ?? 0} segments={segments.length ? segments : undefined}
+                  <TrimBar start={doc.start} end={doc.end} duration={clip.edit ? (clip.edit.total ?? editTotal(clip.edit.parts)) : job.duration ?? 0} segments={segments.length ? segments : undefined}
                     onChange={(s, e) => change({ start: s, end: e }, 'trim')} />
                 </div>
               </>
@@ -592,12 +645,42 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   onTimeUpdate={(e) => setPlayhead(e.currentTarget.currentTime)} />
               </div>
               {(job.duration ?? 0) > 0 && doc && (
-                <Timeline duration={job.duration!} segments={segments} clips={timelineClips} selectedId={clipId}
-                  draft={{ start: doc.start, end: doc.end }} playhead={playhead}
+                <Timeline duration={job.duration!} segments={srcSegments} clips={timelineClips} selectedId={clip.edit ? null : clipId}
+                  draft={clip.edit ? null : { start: doc.start, end: doc.end }} playhead={playhead}
                   onSelect={(id) => { if (id !== clipId) onOpen(id, list.includes(id) ? list : [...list, id]) }}
-                  onDraft={(s, e) => change({ start: s, end: e }, 'trim')}
+                  onDraft={(s, e) => { if (!clip.edit) change({ start: s, end: e }, 'trim') }}
                   onSeek={(t) => { if (srcVideo.current) srcVideo.current.currentTime = t; setPlayhead(t) }}
-                  onCreate={(s, e) => act('add', async () => { const c = await api.addClip(job.id, s, e); onOpen(c.id, [...list, c.id]); toast('New clip added') })} />
+                  onCreate={(s, e) => collect ? addMoment(s, e)
+                    : act('add', async () => { const c = await api.addClip(job.id, s, e); onOpen(c.id, [...list, c.id]); toast('New clip added') })} />
+              )}
+              {collect === 'new' && (
+                <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-2xl border border-accent/40 bg-accent/[0.06] px-3 py-2">
+                  <Layers size={14} className="text-accent" />
+                  <span className="text-xs">New edit: drag ranges on the timeline, in the order they should play.</span>
+                  <KindToggle kind={newKind} onChange={setNewKind} />
+                  <div className="flex flex-wrap gap-1">
+                    {picked.map((p, i) => (
+                      <button key={i} onClick={() => setPicked(picked.filter((_, j) => j !== i))} title="Remove"
+                        className="rounded-full bg-panel-2 px-2 py-0.5 text-[11px] tabular-nums hover:text-bad cursor-pointer">
+                        {i + 1}. {(p.e - p.s).toFixed(1)} s ×
+                      </button>
+                    ))}
+                  </div>
+                  <span className={cn('text-[11px] tabular-nums', editProblem(picked) ? 'text-muted' : 'text-good')}>
+                    {Math.max(0, Math.round(editTotal(picked)))} s
+                  </span>
+                  <div className="ml-auto flex items-center gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => { setCollect(null); setPicked([]) }}>Cancel</Button>
+                    <Button size="sm" variant="primary" disabled={!!editProblem(picked) || !!busy} onClick={makeEdit}
+                      title={editProblem(picked) ?? 'Stitch these moments into a new edit'}>
+                      {busy === 'make-edit' ? <Loader2 size={13} className="animate-spin" /> : <Layers size={13} />} Make edit
+                    </Button>
+                  </div>
+                  {picked.length > 0 && editProblem(picked) && <p className="w-full text-[11px] text-muted">{editProblem(picked)}</p>}
+                </div>
+              )}
+              {collect && editBan && (
+                <p className="flex shrink-0 items-center gap-1.5 text-[11px] text-warn"><AlertTriangle size={12} /> This campaign's rules may not allow edits: "{editBan}"</p>
               )}
               <div className="flex shrink-0 items-center gap-2">
                 <Input type="number" min={1} max={10} value={more} onChange={(e) => setMore(Number(e.target.value))} className="h-8 w-16" />
@@ -606,7 +689,14 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   title="Ask the AI for more clips from this video, avoiding the ones you already have">
                   {ACTIVE.includes(job.status) ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} Pick more clips
                 </Button>
-                <span className="text-xs text-muted">{ACTIVE.includes(job.status) ? job.message : 'Drag on the timeline to make your own clip.'}</span>
+                <Button size="sm" variant={collect === 'new' ? 'secondary' : 'ghost'} disabled={!!busy}
+                  onClick={() => { setCollect(collect === 'new' ? null : 'new'); setPicked([]) }}
+                  title="Stitch moments of this video (e.g. something early that links to something later) into one edit">
+                  <Layers size={14} /> New edit
+                </Button>
+                <span className="text-xs text-muted">{ACTIVE.includes(job.status) ? job.message
+                  : collect === 'add' ? 'Drag on the timeline to add a moment to this edit.'
+                  : collect === 'new' ? 'Drag on the timeline to add moments.' : 'Drag on the timeline to make your own clip.'}</span>
               </div>
             </div>
           )}

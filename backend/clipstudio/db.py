@@ -95,14 +95,15 @@ MIGRATIONS = [
     ("clips", "scorecard", "TEXT"),    # JSON: the AI's per-criterion marks + reasons + hot signals
     ("clips", "ai_start", "REAL"),     # range the AI first picked (NULL = you added it): learning from trims
     ("clips", "ai_end", "REAL"),
+    ("clips", "edit", "TEXT"),         # JSON: an edit stitched from moments {kind, parts: [{s, e, tr}]} (edits.py)
 ]
 
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
-               "layout", "overlays", "post", "exported_at", "needs_render", "scorecard"}
-JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post", "scorecard")
+               "layout", "overlays", "post", "exported_at", "needs_render", "scorecard", "edit"}
+JSON_CLIP_FIELDS = ("style", "captions", "layout", "overlays", "post", "scorecard", "edit")
 CAMPAIGN_FIELDS = {"name", "rules_text", "rules", "logo_path", "posting"}
 POST_FIELDS = {"status", "due_at", "posted_at", "url", "account_id", "account_name", "error"}
 
@@ -193,7 +194,12 @@ class DB:
 
     # clips
     _INSERT_CLIP = ('INSERT INTO clips(job_id, idx, start, "end", title, why, score, scorecard, ai_start, ai_end, '
-                    "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                    "edit, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+
+    @staticmethod
+    def _ed(p: dict):
+        ed = p.get("edit")
+        return json.dumps(ed, ensure_ascii=False) if ed else None
 
     @staticmethod
     def _sc(p: dict):
@@ -208,21 +214,23 @@ class DB:
             for i, p in enumerate(picks, 1):
                 cur = self.conn.execute(self._INSERT_CLIP, (
                     job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), p.get("score"),
-                    self._sc(p), p["start"], p["end"], now, now))
+                    self._sc(p), p["start"], p["end"], self._ed(p), now, now))
                 ids.append(int(cur.lastrowid))
             self.conn.commit()
         return ids
 
     def add_clip(self, job_id: int, start: float, end: float, title: str = "", why: str = "",
-                 score: int | None = None, scorecard: dict | None = None, by_ai: bool = True) -> int:
-        """`by_ai=False` for clips you added yourself (they teach the picker what it missed)."""
+                 score: int | None = None, scorecard: dict | None = None, by_ai: bool = True,
+                 edit: dict | None = None) -> int:
+        """`by_ai=False` for clips you added yourself (they teach the picker what it missed).
+        `edit` makes it an edit (edits.py): start/end are then seconds of the edit's own timeline."""
         now = time.time()
         with self._lock:
             idx = self.conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM clips WHERE job_id = ?",
                                     (job_id,)).fetchone()[0]
             cur = self.conn.execute(self._INSERT_CLIP, (
                 job_id, idx, start, end, title, why, score, self._sc({"scorecard": scorecard}),
-                start if by_ai else None, end if by_ai else None, now, now))
+                start if by_ai else None, end if by_ai else None, self._ed({"edit": edit}), now, now))
             self.conn.commit()
             return int(cur.lastrowid)
 
@@ -235,7 +243,7 @@ class DB:
         with self._lock:
             rows = self.conn.execute(
                 "SELECT c.*, j.workdir AS job_workdir FROM clips c JOIN jobs j ON j.id = c.job_id "
-                f"WHERE {where} AND j.id IS NOT ? AND (c.status IN ('approved', 'rejected') "
+                f"WHERE {where} AND j.id IS NOT ? AND c.edit IS NULL AND (c.status IN ('approved', 'rejected') "
                 'OR c.ai_start IS NULL OR ABS(c.start - c.ai_start) > 0.3 OR ABS(c."end" - c.ai_end) > 0.3) '
                 "ORDER BY c.updated_at DESC LIMIT ?", (*args, exclude_job, limit)).fetchall()
         return [self._clip(r) for r in rows]
@@ -289,6 +297,10 @@ class DB:
                 d[k] = json.loads(d[k]) if d.get(k) else None
             except (TypeError, ValueError):
                 d[k] = None
+        if d.get("edit"):
+            from . import edits
+            parts = d["edit"].get("parts") or []
+            d["edit"]["total"] = round(edits.total(parts), 2) if parts else 0.0
         return d
 
     # campaigns
