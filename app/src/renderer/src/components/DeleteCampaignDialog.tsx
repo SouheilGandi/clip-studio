@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { AlertTriangle, Loader2, Trash2 } from 'lucide-react'
 import { Api, Campaign } from '@/lib/api'
 import { Button } from '@/components/ui/button'
+import { errorText } from '@/lib/utils'
 
 /** Confirm deleting a campaign. By default its projects and their video files go too. */
 export function DeleteCampaignDialog({ api, campaign, projects, onClose, onDeleted }: {
@@ -18,7 +19,7 @@ export function DeleteCampaignDialog({ api, campaign, projects, onClose, onDelet
       await api.deleteCampaign(campaign.id, withProjects)
       onDeleted()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorText(e))
       setBusy(false)
     }
   }

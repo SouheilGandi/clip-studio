@@ -4,6 +4,7 @@ import { Loader2, Pause, Play } from 'lucide-react'
 import { Api, Media, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, Framing, Overlay } from '@/lib/api'
 import { facesAt, fillWindow, fitGeometry, FIT_ZOOM, gameWindow, OUT_H, OUT_W, Spec, specAt, Src, Win } from '@/lib/framing'
 import { cn, fmtTime } from '@/lib/utils'
+import { followPointer } from '@/lib/drag'
 import { isFiller, paddedRange, splitHook, wordsOf } from '@/lib/captions'
 import { MOTION, MotionPreview, zoomAt } from '@/lib/motion'
 
@@ -75,20 +76,20 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
     ctx.drawImage(v, x * vw, y * vh, w * vw, h * vh, 0, 0, W, H)
     if (spec.mode === 'pip' && layout.cam) {
       // webcam bubble, same size / corner / shape as the render (engine.seg_chain pip)
-      const pp = { shape: 'rounded', pos: 'tr', size: 0.38, ...(layout.pip ?? {}) }
+      const pipStyle = { shape: 'rounded', pos: 'tr', size: 0.38, ...(layout.pip ?? {}) }
       const k = W / OUT_W
       let { x: cx, y: cy, w: cw, h: ch } = layout.cam
-      const bw = Math.round(OUT_W * clampN(pp.size, 0.2, 0.6) / 2) * 2
+      const bw = Math.round(OUT_W * clampN(pipStyle.size, 0.2, 0.6) / 2) * 2
       let bh = bw
-      if (pp.shape === 'circle') {
+      if (pipStyle.shape === 'circle') {
         const side = Math.min(cw * vw, ch * vh)
         cx = cx + (cw - side / vw) / 2; cy = cy + (ch - side / vh) / 2; cw = side / vw; ch = side / vh
       } else bh = Math.round((bw * ch * vh) / (cw * vw) / 2) * 2
-      const ox = (pp.pos === 'tl' || pp.pos === 'bl' ? 44 : OUT_W - bw - 44) * k
-      const oy = (pp.pos === 'tl' || pp.pos === 'tr' ? 200 : OUT_H - bh - 420) * k
+      const ox = (pipStyle.pos === 'tl' || pipStyle.pos === 'bl' ? 44 : OUT_W - bw - 44) * k
+      const oy = (pipStyle.pos === 'tl' || pipStyle.pos === 'tr' ? 200 : OUT_H - bh - 420) * k
       ctx.save()
       ctx.beginPath()
-      if (pp.shape === 'circle') ctx.arc(ox + (bw * k) / 2, oy + (bh * k) / 2, (bw * k) / 2, 0, Math.PI * 2)
+      if (pipStyle.shape === 'circle') ctx.arc(ox + (bw * k) / 2, oy + (bh * k) / 2, (bw * k) / 2, 0, Math.PI * 2)
       else ctx.roundRect(ox, oy, bw * k, bh * k, bw * 0.08 * k)
       ctx.clip()
       ctx.drawImage(v, cx * vw, cy * vh, cw * vw, ch * vh, ox, oy, bw * k, bh * k)
@@ -136,9 +137,9 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   // the sound drift. Times in the copy start at `from`, so every read/seek goes through base.
   const jobId = media.key // which video is playing (a project's source, or an edit's own video)
   const [proxy, setProxy] = useState<{ job: string; url: string; from: number; to: number } | null>(null)
-  const prox = proxy && proxy.job === jobId ? proxy : null
+  const jobProxy = proxy && proxy.job === jobId ? proxy : null
   const base = useRef(0)
-  base.current = prox ? prox.from : 0
+  base.current = jobProxy ? jobProxy.from : 0
   const now = () => (video.current ? video.current.currentTime + base.current : s0)
   const seek = (time: number) => {
     const v = video.current
@@ -147,14 +148,14 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const resume = useRef<{ t: number; play: boolean } | null>(null)
   // the original is only played if the copy can't be made (or takes over 15 s the first time)
   const [fallbackJob, setFallbackJob] = useState<string | null>(null)
-  const useOriginal = !prox && fallbackJob === jobId
+  const useOriginal = !jobProxy && fallbackJob === jobId
   useEffect(() => {
-    if (prox) return
+    if (jobProxy) return
     const id = setTimeout(() => setFallbackJob(jobId), 15000)
     return () => clearTimeout(id)
-  }, [jobId, !!prox]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [jobId, !!jobProxy]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (prox && prox.from <= Math.max(0, s0 - 0.5) && prox.to >= s1 - 0.05) return
+    if (jobProxy && jobProxy.from <= Math.max(0, s0 - 0.5) && jobProxy.to >= s1 - 0.05) return
     let gone = false
     const id = setTimeout(() => {
       media.preview(s0, s1).then((p) => {
@@ -163,10 +164,10 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         resume.current = { t: now(), play: !!v && !v.paused }
         setProxy({ job: jobId, ...p })
       }).catch(() => setFallbackJob(jobId))
-    }, prox ? 700 : 0) // while trimming, wait until the handle rests
+    }, jobProxy ? 700 : 0) // while trimming, wait until the handle rests
     return () => { gone = true; clearTimeout(id) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, s0, s1, prox?.url])
+  }, [jobId, s0, s1, jobProxy?.url])
   const onLoaded = () => {
     const r = resume.current
     resume.current = null
@@ -297,9 +298,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         onLayout(withFrame(lay0, spec0, { x: x + w / 2 - dx * w, y: y + h / 2 - dy * h, zoom: spec0.frame?.zoom ?? 1 }))
       }
     }
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    followPointer(move)
   }
 
   // scroll to zoom (native listener: React's wheel listener is passive and can't stop the page scrolling)
@@ -439,7 +438,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
     <div style={{ width }} className="select-none">
       <div className="relative overflow-hidden rounded-xl border border-line bg-black" style={{ width, height }}>
         {/* kept in the page (not display:none) so the browser keeps decoding frames in step with the sound */}
-        <video ref={video} src={prox ? api.fileUrl(prox.url) : useOriginal ? media.source : undefined} preload="auto" muted={false}
+        <video ref={video} src={jobProxy ? api.fileUrl(jobProxy.url) : useOriginal ? media.source : undefined} preload="auto" muted={false}
           className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" playsInline onLoadedMetadata={onLoaded}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
@@ -527,7 +526,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
             width: `${Math.min(100, Math.max(0, ((t - s0) / (s1 - s0)) * 100))}%`, background: style.progress_color
           }} />
         )}
-        {!prox && !useOriginal && (
+        {!jobProxy && !useOriginal && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
             <span className="flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] text-white">
               <Loader2 size={11} className="animate-spin" /> Preparing a smooth preview…
@@ -563,9 +562,7 @@ function Scrubber({ value, min, max, onSeek }: { value: number; min: number; max
     e.preventDefault()
     onSeek(at(e.clientX))
     const move = (ev: PointerEvent) => onSeek(at(ev.clientX))
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    followPointer(move)
   }
   const pct = Math.min(100, Math.max(0, ((value - min) / span) * 100))
   return (
@@ -597,9 +594,7 @@ function OverlayImg({ src, o, width, height, selected, editable, dim, onSelect, 
       if (mode === 'move') onChange({ ...start, x: Math.min(1, Math.max(0, start.x + dx)), y: Math.min(1, Math.max(0, start.y + dy)) })
       else onChange({ ...start, w: Math.min(1, Math.max(0.03, start.w + dx * 2)) })
     }
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    followPointer(move)
   }
   return (
     <div className={cn('absolute', editable ? 'cursor-move' : 'pointer-events-none', selected && 'outline outline-2 outline-accent')}

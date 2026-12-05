@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Overlay, Segment, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { CLIP_STATUS } from '@/lib/status'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
@@ -47,11 +48,6 @@ function newPlatformTabs() {
   try { return !localStorage.getItem('cs.tip.platform-tabs') } catch { return false }
 }
 
-const STATUS: Record<Clip['status'], { label: string; tone: 'neutral' | 'accent' | 'good' | 'bad' }> = {
-  pending: { label: 'waiting', tone: 'neutral' }, rendering: { label: 'processing', tone: 'accent' },
-  ready: { label: 'to review', tone: 'accent' }, approved: { label: 'approved', tone: 'good' },
-  rejected: { label: 'rejected', tone: 'bad' }, failed: { label: 'failed', tone: 'bad' }
-}
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const texts = (l: CaptionLine[]) => l.map((x) => x.text)
@@ -432,7 +428,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     mode: motionMode, punches, sfx: doc.style.sfx ?? 'whoosh', sfxVolume: doc.style.sfx_volume ?? 60,
     music: musicFile, musicVolume: doc.style.music_volume ?? 25, duck: doc.style.music_duck !== false
   } : undefined
-  const st = clip ? STATUS[clip.status] : null
+  const status = clip ? CLIP_STATUS[clip.status] : null
   const canUndo = history.current.stack.length > 0
 
   return (
@@ -458,7 +454,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
         <Button size="sm" variant="ghost" disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={14} /> Undo</Button>
         {job && <Button size="sm" variant={source ? 'secondary' : 'ghost'} onClick={() => setSource(!source)}
           title="Look around the original video, drag a new range, or ask for more clips"><Film size={14} /> Original video</Button>}
-        {st && <Badge tone={st.tone}>{st.label}</Badge>}
+        {status && <Badge tone={status.tone}>{status.label}</Badge>}
         {clip && (clip.status === 'approved' || clip.status === 'rejected') ? (
           <Button size="sm" onClick={() => review('reset')} disabled={!!busy}><RotateCcw size={14} /> Back to review</Button>
         ) : (

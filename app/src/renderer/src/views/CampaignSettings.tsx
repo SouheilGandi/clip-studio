@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CloudCheck, FileText, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
-import { ALL_PLATFORMS, Api, Campaign, CampaignRules, EMPTY_PLATFORM_RULES, LogoPos, Platform, PlatformRules, Strictness, TRANSITIONS, Transition } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { ALL_PLATFORMS, Api, Campaign, CampaignRules, EMPTY_PLATFORM_RULES, LogoPos, Platform, PLATFORM_LABEL, PlatformRules, Strictness, TRANSITIONS, Transition } from '@/lib/api'
+import { cn, errorText } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
-import { CampaignPostingCard, PLATFORM_LABEL } from '@/components/Posting'
+import { CampaignPostingCard } from '@/components/Posting'
 import { LogoPlacer, LogoPlacerDialog } from '@/components/LogoPlacer'
 import { Input, Label, Select, Textarea } from '@/components/ui/field'
 
@@ -64,7 +64,7 @@ function LogoCard({ api, campaign, rules, setRules }: {
     try {
       await api.setLogo(campaign.id, path)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorText(e))
     } finally {
       setBusy(false)
     }

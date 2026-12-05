@@ -1,11 +1,12 @@
 /** Motion & sound panel: zoom punches, sound effects, background music. */
 import { useState } from 'react'
-import { Check as Check2, FolderOpen, Loader2, Music, Play, Plus, RotateCcw, X } from 'lucide-react'
+import { Check as CheckIcon, FolderOpen, Loader2, Music, Play, Plus, RotateCcw, X } from 'lucide-react'
 import { Api, CaptionStyle, MotionMode, SfxName } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/field'
 import { Check, Choice, Slider } from '@/components/editor/controls'
 import { MOTION } from '@/lib/motion'
+import { errorText } from '@/lib/utils'
 
 const ZOOM_LABEL: Record<MotionMode, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }
 
@@ -33,7 +34,7 @@ export function MotionPanel({ api, style, onChange, punches, auto, onPunches, at
       for (const p of paths) last = (await api.addMusic(p)).file
       onMusicFiles()
       if (last && !style.music) set('music', paths.length > 1 ? 'random' : last)
-    } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+    } catch (e) { setErr(errorText(e)) } finally { setBusy(false) }
   }
 
   return (
@@ -113,7 +114,7 @@ export function MotionPanel({ api, style, onChange, punches, auto, onPunches, at
       </div>
 
       <Button size="sm" variant="ghost" disabled={applying} onClick={onApplyAll}>
-        {applying ? <Loader2 size={13} className="animate-spin" /> : <Check2 size={13} />} Use this style, motion and sound for all clips in the campaign
+        {applying ? <Loader2 size={13} className="animate-spin" /> : <CheckIcon size={13} />} Use this style, motion and sound for all clips in the campaign
       </Button>
     </div>
   )
