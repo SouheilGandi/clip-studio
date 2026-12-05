@@ -222,7 +222,7 @@ def test_render_several_layouts_in_one_clip(tmp_path, sample_video):
 def test_upscale_skips_safely(tmp_path, sample_video, monkeypatch):
     v = tmp_path / "v.mp4"
     v.write_bytes(sample_video.read_bytes())
-    monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: None)
+    monkeypatch.setattr(engine.upscale, "upscaler_exe", lambda folder, download_ok=True: None)
     assert engine.upscale_video(v, tmp_path / "tools") is False
     assert v.read_bytes() == sample_video.read_bytes()
 
