@@ -8,6 +8,7 @@ from pathlib import Path
 from .. import edits, engine
 from ..campaigns import normalize_rules
 from .. import problems
+from ..paths import job_source
 
 
 class RenderingMixin:
@@ -28,11 +29,12 @@ class RenderingMixin:
     def _render_one_locked(self, cid: int, cancel, status: str) -> None:
         c = self.db.clip(cid)
         assert c is not None
-        job, workdir, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
+        ctx = self._context(c["job_id"])
+        job, src, segs, render_opts = ctx.job, ctx.src, ctx.segs, ctx.render
         if c.get("edit"):
             _f, src, segs, _t = self.media(c, job, cancel)
         name = f"{c['idx']:02d}_{engine.slug(c['title'] or 'clip')}.mp4"
-        out = workdir / "clips" / name
+        out = ctx.workdir / "clips" / name
         an = self.framing(c, cancel, job)
         style = self.style_for(c, job)
         engine.render_clip(src, segs, c["start"], c["end"], c["title"] or "", out,
@@ -66,9 +68,10 @@ class RenderingMixin:
             if out.exists() and out.stat().st_mtime >= vertical.stat().st_mtime:
                 return out
             job = self.db.job(c["job_id"]) or {}
-            if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
+            if not job_source(job):
                 raise ValueError("the source video was already cleaned up, so the X version can't be made")
-            job, _wd, src, segs, _opts, render_opts, _g = self._context(c["job_id"])
+            ctx = self._context(c["job_id"])
+            job, src, segs, render_opts = ctx.job, ctx.src, ctx.segs, ctx.render
             if c.get("edit"):
                 _f, src, segs, _t = self.media(c, job, cancel)
                 render_opts = self._clip_render_opts(c, render_opts)
@@ -81,7 +84,7 @@ class RenderingMixin:
     def x_headline(self, job: dict) -> bool:
         """True when the project's campaign sends the 4:5 headline version to X (off by default:
         X gets the same vertical clip)."""
-        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        camp = self.db.campaign_of(job)
         return normalize_rules((camp or {}).get("rules")).get("x_style") == "headline"
 
     def x_wanted(self, job: dict) -> bool:
@@ -89,7 +92,7 @@ class RenderingMixin:
         clips go to X (X is one of its platforms, or it posts to an X account by default)."""
         if not self.x_headline(job):
             return False
-        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        camp = self.db.campaign_of(job)
         rules = normalize_rules((camp or {}).get("rules"))
         ids = set((camp or {}).get("posting", {}).get("account_ids") or [])
         return ("x" in rules["platforms"]
@@ -140,7 +143,7 @@ class RenderingMixin:
             if not c or not c.get("needs_render") or c["status"] in ("rendering", "pending"):
                 continue
             job = self.db.job(c["job_id"]) or {}
-            if not job.get("workdir") or not next(Path(job["workdir"]).glob("source.*"), None):
+            if not job_source(job):
                 continue  # source already cleaned up: export the last render
             try:
                 with self._clip_lock(cid):

@@ -96,6 +96,28 @@ def _encode(cmd: list, audio: list, opts: RenderOptions, out_path: Path, cancel:
         (out / part).unlink(missing_ok=True)
 
 
+def _working_copy(src: Path, s: float, dur: float, tmp: Path, opts: RenderOptions, cancel: Callable[[], bool]) -> None:
+    """Near-lossless copy of [s, s + dur] of the source, so the final encode is the only one
+    that costs quality."""
+    fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{dur:.2f}",
+          "-c:v", "libx264", "-preset", fast, "-crf", "12", "-c:a", "aac", "-b:a", "256k", tmp], cancel)
+
+
+def _clean_up(tmp: Path, joined: Path, words: list, s: float, e: float, style: dict, chunks: list,
+              cancel: Callable[[], bool]) -> tuple[Optional[list], list, float]:
+    """Cut filler words / long pauses out of the working copy (in place) and move the caption
+    chunks onto the shorter clip. Returns (kept source ranges or None, chunks, new end)."""
+    cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
+    if not cuts:
+        return None, chunks, e
+    keeps = styles.keep_ranges(s, e, cuts)
+    apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
+    joined.replace(tmp)
+    chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
+    return keeps, chunks, s + sum(b - a for a, b in keeps)
+
+
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
                 opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                 style: Optional[dict] = None, captions: Optional[list] = None,
@@ -122,11 +144,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     cmd_name = f"_{stem}_cam.txt"
     bed_name = f"_{stem}_bed.wav"
     audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-    fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
     try:
-        # near-lossless working copy, so the final encode is the only one that costs quality
-        _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{dur:.2f}",
-              "-c:v", "libx264", "-preset", fast, "-crf", "12", "-c:a", "aac", "-b:a", "256k", tmp], cancel)
+        _working_copy(src, s, dur, tmp, opts, cancel)
         if style is None:  # old callers: build a style from the render options
             style = styles.resolve_style({"size": opts.font_size, "words": opts.words,
                                           "highlight_mode": "color" if opts.highlight else "none"})
@@ -145,16 +164,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
         words = [w for seg in segs for w in seg.get("words", [])]
-        cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
-        keeps = None
-        if cuts:
-            keeps = styles.keep_ranges(s, e, cuts)
-            joined = out / f"_{stem}_joined.mp4"
-            apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
-            joined.replace(tmp)
-            chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
-            e = s + sum(b - a for a, b in keeps)
-            dur = e - s
+        keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_joined.mp4", words, s, e, style, chunks, cancel)
+        dur = e - s
         # motion & sound on the clip's own timeline (after the clean-up cuts)
         def inside(t: float) -> bool:
             return s <= t <= e if keeps is None else any(a <= t <= b for a, b in keeps)
@@ -273,20 +284,11 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
     s, e = max(0.0, start - opts.pad), end + opts.pad
     stem = out_path.stem
     tmp, ass_name = out / f"_{stem}_xcut.mp4", f"_{stem}_x.ass"
-    fast = "ultrafast" if opts.preset == "ultrafast" else "veryfast"
     try:
-        _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s:.2f}", "-i", src, "-t", f"{e - s:.2f}",
-              "-c:v", "libx264", "-preset", fast, "-crf", "12", "-c:a", "aac", "-b:a", "256k", tmp], cancel)
+        _working_copy(src, s, e - s, tmp, opts, cancel)
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         words = [w for seg in segs for w in seg.get("words", [])]
-        cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
-        if cuts:
-            keeps = styles.keep_ranges(s, e, cuts)
-            joined = out / f"_{stem}_xjoined.mp4"
-            apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
-            joined.replace(tmp)
-            chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
-            e = s + sum(b - a for a, b in keeps)
+        _keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks, cancel)
         W, H = reframe.probe_size(tmp)
         bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2

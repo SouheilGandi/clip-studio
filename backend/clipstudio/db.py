@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS clips (
   "end" REAL NOT NULL,
   title TEXT,
   why TEXT,
-  status TEXT NOT NULL DEFAULT 'pending',
+  status TEXT NOT NULL DEFAULT 'pending',  -- see CLIP_STATUSES
   path TEXT,
   error TEXT,
   created_at REAL NOT NULL,
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS posts (
   account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   account_name TEXT,                -- kept so posted links survive removing the account
   platform TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'scheduled',  -- scheduled | posted | skipped
+  status TEXT NOT NULL DEFAULT 'scheduled',  -- see POST_STATUSES
   due_at REAL NOT NULL,
   posted_at REAL,
   url TEXT,
@@ -98,9 +98,15 @@ MIGRATIONS = [
     ("clips", "edit", "TEXT"),         # JSON: an edit stitched from moments {kind, parts: [{s, e, tr}]} (edits.py)
 ]
 
+# Every status the app uses, in one place.
+JOB_STATUSES = ("queued", "downloading", "transcribing", "picking", "rendering", "done", "failed", "cancelled")
+CLIP_STATUSES = ("pending", "rendering", "ready", "approved", "rejected", "failed")
+POST_STATUSES = ("scheduled", "posting", "posted", "failed", "skipped")  # posting/failed: API posts only
 ACTIVE = ("downloading", "transcribing", "picking", "rendering")
 # clip statuses that still need a render when a job runs (again)
 UNFINISHED_CLIP = ("pending", "rendering", "failed")
+# clip statuses that have (or are getting) a video, so a style/layout change means rebuilding it
+RENDERED_CLIP = ("ready", "approved", "rejected", "failed", "rendering")
 JOB_FIELDS = {"source", "title", "status", "progress", "message", "workdir", "options",
               "provider", "duration", "error", "campaign_id", "channel"}
 CLIP_FIELDS = {"start", "end", "title", "why", "status", "path", "error", "score", "style", "captions",
@@ -148,6 +154,10 @@ class DB:
         with self._lock:
             self.conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", (*fields.values(), job_id))
             self.conn.commit()
+
+    def campaign_of(self, job: dict | None) -> dict | None:
+        """The campaign a project belongs to (None for "No campaign")."""
+        return self.campaign(job["campaign_id"]) if job and job.get("campaign_id") else None
 
     def merge_job_options(self, job_id: int, update=None, **values) -> dict:
         """Change some keys of a job's options in one locked read-modify-write, so threads
@@ -213,14 +223,9 @@ class DB:
                     "edit, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
 
     @staticmethod
-    def _ed(p: dict):
-        ed = p.get("edit")
-        return json.dumps(ed, ensure_ascii=False) if ed else None
-
-    @staticmethod
-    def _sc(p: dict):
-        sc = p.get("scorecard")
-        return json.dumps(sc, ensure_ascii=False) if sc else None
+    def _json_or_null(value) -> str | None:
+        """A JSON column value: the dict as text, or NULL when empty."""
+        return json.dumps(value, ensure_ascii=False) if value else None
 
     def replace_clips(self, job_id: int, picks: list[dict]) -> list[int]:
         now = time.time()
@@ -230,7 +235,7 @@ class DB:
             for i, p in enumerate(picks, 1):
                 cur = self.conn.execute(self._INSERT_CLIP, (
                     job_id, i, p["start"], p["end"], p.get("title", ""), p.get("why", ""), p.get("score"),
-                    self._sc(p), p["start"], p["end"], self._ed(p), now, now))
+                    self._json_or_null(p.get("scorecard")), p["start"], p["end"], self._json_or_null(p.get("edit")), now, now))
                 ids.append(int(cur.lastrowid))
             self.conn.commit()
         return ids
@@ -245,8 +250,8 @@ class DB:
             idx = self.conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM clips WHERE job_id = ?",
                                     (job_id,)).fetchone()[0]
             cur = self.conn.execute(self._INSERT_CLIP, (
-                job_id, idx, start, end, title, why, score, self._sc({"scorecard": scorecard}),
-                start if by_ai else None, end if by_ai else None, self._ed({"edit": edit}), now, now))
+                job_id, idx, start, end, title, why, score, self._json_or_null(scorecard),
+                start if by_ai else None, end if by_ai else None, self._json_or_null(edit), now, now))
             self.conn.commit()
             return int(cur.lastrowid)
 

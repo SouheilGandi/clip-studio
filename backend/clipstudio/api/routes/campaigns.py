@@ -14,6 +14,7 @@ from ...campaigns import extract_rules, normalize_rules, pdf_text
 from ...db import ACTIVE
 from ..context import IMAGE_TYPES, AppContext
 from ..models import ExportReq, NewCampaign, CampaignEdit, RulesSource, LogoSource
+from ...paths import job_source
 
 
 def register(app: FastAPI, ctx: AppContext) -> None:
@@ -25,7 +26,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
             job = db.job(body.job_id)
             if not job:
                 raise HTTPException(404, "job not found")
-            camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            camp = db.campaign_of(job)
             ids, name = [body.job_id], (camp or {}).get("name") or "No campaign"
         elif body.campaign_id is not None:
             camp = db.campaign(body.campaign_id)
@@ -172,7 +173,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         import subprocess
         jobs = [j for j in db.jobs() if j.get("campaign_id") == cid and j.get("workdir")]
         for j in sorted(jobs, key=lambda j: -j["id"]):
-            src = next(Path(j["workdir"]).glob("source.*"), None)
+            src = job_source(j)
             if not src:
                 continue
             clips = db.clips(j["id"])

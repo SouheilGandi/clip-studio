@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .. import edits, engine, motion, styles
 from ..campaigns import normalize_rules, style_defaults
+from ..db import RENDERED_CLIP
 from .. import problems
 
 
@@ -98,27 +99,35 @@ class EditorMixin:
         if not c:
             raise KeyError("clip not found")
         job = self.db.job(c["job_id"]) or {}
-        look = self.clip_look(cid)["layout"]
-        default = engine.clean_layout(look, per_clip=False)
+        default = engine.clean_layout(self.clip_look(cid)["layout"], per_clip=False)
+        return self._apply_everywhere(c, job, "layout", default)
+
+    def _apply_everywhere(self, c: dict, job: dict, key: str, value) -> int:
+        """Make `value` the campaign's rules[key] and let every clip of the campaign inherit it
+        (no campaign: set it on every clip of the project). Marks the clips to be rebuilt on
+        export and returns how many."""
         if job.get("campaign_id"):
-            camp = self.db.campaign(job["campaign_id"])
+            camp = self.db.campaign_of(job)
             rules = normalize_rules(camp["rules"] if camp else {})
-            rules["layout"] = default
+            rules[key] = value
             self.db.update_campaign(job["campaign_id"], rules=rules)
             ids = self.db.campaign_clip_ids(job["campaign_id"])
             for x in ids:
-                self.db.update_clip(x, layout=None)
+                self.db.update_clip(x, **{key: None})  # inherit the campaign's
         else:
             ids = [x["id"] for x in self.db.clips(c["job_id"])]
             for x in ids:
-                self.db.update_clip(x, layout=default)
-        n = 0
+                self.db.update_clip(x, **{key: value})
+        n, jobs = 0, set()
         for x in ids:
             clip = self.db.clip(x)
-            if clip and clip["status"] in ("ready", "approved", "rejected", "failed"):
+            if not clip:
+                continue
+            jobs.add(clip["job_id"])
+            if clip["status"] in RENDERED_CLIP:
                 self.db.update_clip(x, needs_render=1)
                 n += 1
-        for jid in {self.db.clip(x)["job_id"] for x in ids if self.db.clip(x)}:
+        for jid in jobs:
             self.hub.publish({"type": "clips", "job_id": jid})
         if job.get("campaign_id"):
             self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
@@ -177,34 +186,11 @@ class EditorMixin:
         if not c:
             raise KeyError("clip not found")
         job = self.db.job(c["job_id"]) or {}
-        style = self.style_for(c, job)
-        if job.get("campaign_id"):
-            camp = self.db.campaign(job["campaign_id"])
-            rules = normalize_rules(camp["rules"] if camp else {})
-            rules["style"] = style
-            self.db.update_campaign(job["campaign_id"], rules=rules)
-            ids = self.db.campaign_clip_ids(job["campaign_id"])
-            for x in ids:
-                self.db.update_clip(x, style=None)  # inherit the campaign style
-        else:
-            ids = [x["id"] for x in self.db.clips(c["job_id"])]
-            for x in ids:
-                self.db.update_clip(x, style=style)
-        n = 0
-        for x in ids:
-            clip = self.db.clip(x)
-            if clip and clip["status"] in ("ready", "approved", "rejected", "failed", "rendering"):
-                self.db.update_clip(x, needs_render=1)
-                n += 1
-        for jid in {self.db.clip(x)["job_id"] for x in ids if self.db.clip(x)}:
-            self.hub.publish({"type": "clips", "job_id": jid})
-        if job.get("campaign_id"):
-            self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
-        return n
+        return self._apply_everywhere(c, job, "style", self.style_for(c, job))
 
     def default_transition(self, job: dict | None) -> str:
         """The campaign's default transition between moments of an edit ("fade" without one)."""
-        camp = self.db.campaign(job["campaign_id"]) if job and job.get("campaign_id") else None
+        camp = self.db.campaign_of(job)
         return (normalize_rules(camp["rules"]).get("transition") or edits.DEFAULT_TR) if camp else edits.DEFAULT_TR
 
     def make_edit(self, jid: int, parts: list[dict], kind: str = "compilation", title: str = "") -> dict:
@@ -255,7 +241,7 @@ class EditorMixin:
         r = self.settings.get()["render"]
         app_layer = {"size": r.get("font_size"), "words": r.get("words"),
                      **({"highlight_mode": "none"} if r.get("highlight") is False else {})}
-        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        camp = self.db.campaign_of(job)
         camp_layer = normalize_rules(camp["rules"]).get("style") if camp else None
         implied = style_defaults(camp["rules"]) if camp else None
         return styles.resolve_style(app_layer, implied, camp_layer, clip.get("style"))

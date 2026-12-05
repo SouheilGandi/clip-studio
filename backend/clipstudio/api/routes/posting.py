@@ -165,7 +165,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
     def _slots_for(clip_id: int) -> list[str]:
         c = db.clip(clip_id)
         job = db.job(c["job_id"]) if c else None
-        camp = db.campaign(job["campaign_id"]) if job and job.get("campaign_id") else None
+        camp = db.campaign_of(job)
         own = (camp or {}).get("posting", {}).get("slots") or []
         return posting.clean_slots(own) or posting.clean_slots(settings.get().get("post_slots")) or posting.DEFAULT_SLOTS
 
@@ -201,7 +201,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
             mine = db.posts(clip_id=cid)
             slots = _slots_for(cid)
             job = db.job(c["job_id"]) or {}
-            camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            camp = db.campaign_of(job)
             allowed = publish.postable(c, camp["rules"] if camp else None)
             for aid in body.account_ids:
                 if accounts[aid]["platform"] not in allowed:
