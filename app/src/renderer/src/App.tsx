@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Clapperboard, OctagonAlert, Loader2, RefreshCw, Send, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
-import { Post, ProviderStatus, Settings, useBackend } from '@/lib/api'
+import { Post, ProviderStatus, Settings } from '@/lib/api'
+import { useBackend } from '@/lib/useBackend'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/lib/toast'
