@@ -160,5 +160,9 @@ class Settings:
     def update(self, new: dict) -> dict:
         with self._lock:
             self._merge(new)
-            self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+            # write then swap: a crash mid-write can't leave a broken file (which would reset
+            # every setting, API keys included, to the defaults)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
         return self.public()

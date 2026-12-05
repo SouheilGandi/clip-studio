@@ -36,7 +36,7 @@ DEFAULT_RULES: dict = {
     "picking_guidance": "",   # what kind of moments to pick, for the AI picker
     "other_rules": [],        # anything else worth keeping in front of the user
     "style": {},              # caption / hook title style for every clip (styles.py), partial
-    "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split}
+    "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split, pip, upscale}
     "x_style": "vertical",    # what goes to X: "vertical" (the 9:16 clip) | "headline" (4:5, hook title bar on top)
     "platforms": [],          # where the campaign's clips go ([] = all platforms)
     # extra rules per platform, on top of the ones above:
@@ -314,7 +314,7 @@ def apply_campaign(opts: dict, render: dict, campaign: dict | None,
     if rules.get("layout"):
         lay = rules["layout"]
         render["mode"] = lay["mode"]
-        for k in ("bg", "bg_color", "seam", "split"):
+        for k in ("bg", "bg_color", "seam", "split", "pip", "upscale"):
             if k in lay:
                 render[k] = lay[k]
     if rules["watermark_text"]:

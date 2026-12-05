@@ -27,7 +27,7 @@ function createWindow(show = true): void {
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: false }
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url) // web links only, never file: or app protocols
     return { action: 'deny' }
   })
   // closing the window keeps the app in the tray, so the posting queue keeps reminding you
@@ -155,14 +155,17 @@ function updateTray(): void {
 }
 
 ipcMain.handle('backend:connect', () => (backend ??= startBackend()))
-ipcMain.handle('backend:restart', () => {
-  stopBackend()
+ipcMain.handle('backend:restart', async () => {
+  await stopBackend()
   backend = startBackend()
   return backend
 })
 ipcMain.handle('config:get', () => loadConfig())
 ipcMain.handle('config:set', (_e, cfg: Partial<AppConfig>) => saveConfig(cfg))
-ipcMain.handle('shell:open', (_e, p: string) => shell.openPath(p))
+// open a folder or a video/text/picture file with its usual app; never run programs or scripts
+const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|hta|cpl|jar|reg|url)$/i
+ipcMain.handle('shell:open', (_e, p: string) =>
+  typeof p === 'string' && p && !RUNNABLE.test(p.trim()) ? shell.openPath(p) : 'refused: not a file Clip Studio opens')
 ipcMain.handle('shell:log', () => shell.openPath(logFile()))
 ipcMain.handle('autostart:get', () => getAutostart())
 ipcMain.handle('autostart:set', (_e, on: boolean) => { const r = setAutostart(on); updateTray(); return r })
