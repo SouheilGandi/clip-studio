@@ -18,7 +18,11 @@ const desktop = {
   getAutostart: (): Promise<boolean> => ipcRenderer.invoke('autostart:get'),
   setAutostart: (on: boolean): Promise<boolean> => ipcRenderer.invoke('autostart:set', on),
   /** the tray menu asks to show a screen (e.g. 'posts') */
-  onNav: (cb: (view: string) => void): void => { ipcRenderer.on('nav', (_e, v: string) => cb(v)) }
+  onNav: (cb: (view: string) => void): (() => void) => {
+    const fn = (_e: Electron.IpcRendererEvent, v: string): void => cb(v)
+    ipcRenderer.on('nav', fn)
+    return () => { ipcRenderer.removeListener('nav', fn) }
+  }
 }
 
 contextBridge.exposeInMainWorld('desktop', desktop)

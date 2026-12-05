@@ -328,7 +328,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   })
   const addMoment = (s: number, e: number) => {
     if (!sj) return
-    const p = newPart(s, e, sj.duration ?? 0)
+    const p = newPart(s, e, sj.duration ?? 0, look?.transition)
     if (e - s > p.e - p.s + 0.05) toast('Moments are at most 15 s, so this one was shortened.', { tone: 'info' })
     if (collect === 'add') setEditDraft((d) => (d ? { ...d, parts: [...d.parts, sj.id === clip?.job_id ? p : { ...p, job: sj.id }] } : d))
     else setPicked((x) => [...x, { ...p, job: sj.id }])

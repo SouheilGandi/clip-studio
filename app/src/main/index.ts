@@ -100,6 +100,8 @@ async function checkDue(): Promise<void> {
   }
   dueCount = due.length
   updateTray()
+  // a post that is no longer due (posted, or moved to later) may remind again when it is due again
+  for (const id of notified) if (!due.some((d) => d.id === id)) notified.delete(id)
   for (const p of due) {
     if (notified.has(p.id) || !Notification.isSupported()) continue
     notified.add(p.id)

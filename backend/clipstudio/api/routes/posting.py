@@ -13,6 +13,8 @@ from ...publisher import connected
 from ..context import AppContext
 from ..models import NewAccount, AccountEdit, NewPosts, InstagramToken, PostEdit
 
+OAUTH_TTL_S = 15 * 60  # a Google sign-in started in the app must finish within this
+
 
 def register(app: FastAPI, ctx: AppContext) -> None:
     db, settings, hub, publisher, oauth_pending, _prepare = ctx.db, ctx.settings, ctx.hub, ctx.publisher, ctx.oauth_pending, ctx.prepare
@@ -44,7 +46,10 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         redirect = f"http://127.0.0.1:{port}/oauth/youtube/callback"
         verifier, challenge = social.pkce_pair()
         state = secrets.token_urlsafe(24)
-        oauth_pending[state] = {"account_id": account_id, "verifier": verifier, "redirect": redirect, "t": time.time()}
+        now = time.time()
+        for k in [k for k, v in oauth_pending.items() if now - v.get("t", 0) > OAUTH_TTL_S]:
+            oauth_pending.pop(k, None)  # sign-ins started and never finished
+        oauth_pending[state] = {"account_id": account_id, "verifier": verifier, "redirect": redirect, "t": now}
         return {"url": social.youtube_auth_url(s["youtube_client_id"], redirect, state, challenge)}
 
     def _page(title: str, text: str, ok: bool) -> HTMLResponse:
@@ -57,6 +62,8 @@ def register(app: FastAPI, ctx: AppContext) -> None:
     @app.get("/oauth/youtube/callback")
     def youtube_callback(state: str = "", code: str = "", error: str = ""):
         pend = oauth_pending.pop(state, None)
+        if pend and time.time() - pend.get("t", 0) > OAUTH_TTL_S:
+            pend = None  # an old sign-in link
         if error or not pend or not code:
             return _page("Not connected", f"Google said: {html.escape(error or 'the sign-in link expired')}. Close this tab and try again from Clip Studio.", False)
         s = settings.get()

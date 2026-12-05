@@ -8,6 +8,7 @@ The package is split by stage (one module each); every name is re-exported here 
 """
 from .. import reframe  # noqa: F401  (engine.reframe, used by callers)
 from .proc import (  # noqa: F401
+    own_group,
     OUT_W,
     OUT_H,
     Progress,
@@ -81,7 +82,6 @@ from .upscale import (  # noqa: F401
     upscale_frame,
 )
 from .render import (  # noqa: F401
-    _NVENC,
     nvenc_available,
     video_encoder,
     blank_analysis,

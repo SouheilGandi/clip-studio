@@ -324,3 +324,14 @@ def test_draft_an_edit_across_two_videos_through_the_api(tmp_path, sample_video,
         # an empty campaign can't draft
         empty = client.post("/campaigns", json={"name": "Empty"}).json()["id"]
         assert client.post("/edits/draft", json={"campaign_id": empty}).status_code == 409
+
+
+def test_moments_are_at_least_3_s_and_take_the_campaign_transition():
+    from clipstudio import edits as E
+    import pytest as _pt
+    with _pt.raises(E.EditError):
+        E.clean({"parts": [{"s": 0, "e": 2}, {"s": 10, "e": 25}]}, 100)
+    ed = E.clean({"parts": [{"s": 0, "e": 8}, {"s": 10, "e": 22}]}, 100, default_tr="swipe")
+    assert [p["tr"] for p in ed["parts"]] == ["swipe", "swipe"]
+    ed = E.clean({"parts": [{"s": 0, "e": 8}, {"s": 10, "e": 22, "tr": "flash"}]}, 100, default_tr="swipe")
+    assert ed["parts"][1]["tr"] == "flash"

@@ -29,7 +29,7 @@ export default function App() {
   const [scheduled, setScheduled] = useState<Post[]>([])
   const [, setClock] = useState(0)
 
-  useEffect(() => { window.desktop.onNav((v) => setView(v as View)) }, [])
+  useEffect(() => window.desktop.onNav((v) => setView(v as View)), [])
   useEffect(() => {
     if (api) api.posts({ status: 'scheduled' }).then(setScheduled).catch(() => {})
   }, [api, postsTick])

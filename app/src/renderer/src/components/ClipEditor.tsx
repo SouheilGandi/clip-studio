@@ -514,9 +514,20 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const [logoAspect, setLogoAspect] = useState(0) // logo height / width, known once the image loads
 
   // captions on the seam in two-panel layouts, like the export
-  const specNow0 = specAt(layout, framing, t)
-  const capPos = layout.seam !== false && specNow0.mode === 'split' ? layout.split * 100
-    : layout.seam !== false && specNow0.mode === 'duo' ? 50 : style.position
+  // (one position for the whole clip, when most of it has two panels, as engine.render_clip decides)
+  const seamPos = useMemo(() => {
+    if (layout.seam === false || s1 <= s0) return null
+    const n = 60
+    let two = 0, duo = 0
+    for (let i = 0; i < n; i++) {
+      const m = specAt(layout, framing, s0 + ((i + 0.5) * (s1 - s0)) / n).mode
+      if (m === 'split' || m === 'duo') two++
+      if (m === 'duo') duo++
+    }
+    if (two <= n / 2) return null
+    return duo > two / 2 ? 50 : Math.round(Math.min(0.7, Math.max(0.2, layout.split)) * 1000) / 10
+  }, [layout, framing, s0, s1])
+  const capPos = seamPos ?? style.position
   const capStyle: React.CSSProperties = {
     fontFamily: `"${style.font}", sans-serif`,
     fontSize: style.size * k,

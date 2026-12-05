@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CloudCheck, FileText, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
-import { ALL_PLATFORMS, Api, Campaign, CampaignRules, EMPTY_PLATFORM_RULES, LogoPos, Platform, PlatformRules, Strictness } from '@/lib/api'
+import { ALL_PLATFORMS, Api, Campaign, CampaignRules, EMPTY_PLATFORM_RULES, LogoPos, Platform, PlatformRules, Strictness, TRANSITIONS, Transition } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
@@ -405,6 +405,12 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
             <div>
               <Label hint="e.g. 🦐⭐ Fitness routine">Emoji hook</Label>
               <TriState value={rules.hook_emoji ?? null} onChange={(v) => set('hook_emoji', v)} yes="Start hooks with 1-2 emojis" no="No emojis" />
+            </div>
+            <div>
+              <Label hint="Between the moments of an edit (the AI may pick others; each cut stays editable)">Edit transitions</Label>
+              <Select value={rules.transition ?? 'fade'} onChange={(e) => set('transition', e.target.value as Transition)}>
+                {TRANSITIONS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </Select>
             </div>
             <div>
               <Label hint="Zoom punches + whoosh sounds by default">Dynamic editing</Label>

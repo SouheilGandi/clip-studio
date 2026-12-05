@@ -33,7 +33,7 @@ class EditorMixin:
         if edit is not None:
             if not c.get("edit"):
                 raise ValueError("this clip is not an edit")
-            new = edits.clean({**c["edit"], **edit}, self.sources(job or {})[2])
+            new = edits.clean({**c["edit"], **edit}, self.sources(job or {})[2], default_tr=self.default_transition(job))
             if new["parts"] != c["edit"]["parts"] or new["kind"] != c["edit"]["kind"]:
                 c = {**c, "edit": new}
                 start, end = 0.0, edits.total(new["parts"])
@@ -157,6 +157,7 @@ class EditorMixin:
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
         return {"style": style, "own_style": c.get("style") or {}, "edited": bool(c.get("captions")), "words": words,
                 "cards": edits.cards(c["edit"]) if c.get("edit") else [],
+                "transition": self.default_transition(job),
                 "music_file": motion.pick_music(style.get("music", ""), self.music, cid),
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "source_height": (self.framing_size(job) or (0, 0))[1],
@@ -201,13 +202,18 @@ class EditorMixin:
             self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
         return n
 
+    def default_transition(self, job: dict | None) -> str:
+        """The campaign's default transition between moments of an edit ("fade" without one)."""
+        camp = self.db.campaign(job["campaign_id"]) if job and job.get("campaign_id") else None
+        return (normalize_rules(camp["rules"]).get("transition") or edits.DEFAULT_TR) if camp else edits.DEFAULT_TR
+
     def make_edit(self, jid: int, parts: list[dict], kind: str = "compilation", title: str = "") -> dict:
         """A new edit of a project from moments you chose (rendered in the background)."""
         job = self.db.job(jid)
         if not job or not job.get("workdir"):
             raise KeyError("job has no video yet")
         _src, _segs, dur = self.sources(job)
-        edit = edits.clean({"kind": kind, "parts": parts}, dur)
+        edit = edits.clean({"kind": kind, "parts": parts}, dur, default_tr=self.default_transition(job))
         for p in edit["parts"]:
             if p.get("job") == jid:
                 p.pop("job")  # the edit's own project

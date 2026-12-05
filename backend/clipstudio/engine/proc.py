@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -63,6 +64,12 @@ def kill_all() -> None:
             pass
 
 
+def own_group() -> dict:
+    """Popen arguments that give a tool its own process group on Linux/macOS, so kill_tree can
+    stop its children too (yt-dlp's ffmpeg). Windows uses taskkill /T instead."""
+    return {} if os.name == "nt" else {"start_new_session": True}
+
+
 def kill_tree(p: subprocess.Popen) -> None:
     """Stop a process and everything it started (yt-dlp runs ffmpeg for long downloads)."""
     if p.poll() is not None:
@@ -70,7 +77,13 @@ def kill_tree(p: subprocess.Popen) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
     else:
-        p.kill()
+        try:  # tools started with own_group() lead their process group: stop the whole group
+            if os.getpgid(p.pid) == p.pid:
+                os.killpg(p.pid, signal.SIGKILL)
+            else:
+                p.kill()
+        except (ProcessLookupError, PermissionError):
+            p.kill()
     try:
         p.wait(timeout=10)
     except subprocess.TimeoutExpired:
