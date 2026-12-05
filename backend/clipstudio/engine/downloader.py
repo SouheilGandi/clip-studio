@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional
 
-from .proc import Cancelled, Progress, _noop, _track, _untrack, kill_tree
+from .proc import Cancelled, Progress, _noop, _track, _untrack, kill_tree, own_group
 
 
 def download(url: str, dest_dir: Path, progress: Progress = _noop,
@@ -26,7 +26,7 @@ def download(url: str, dest_dir: Path, progress: Progress = _noop,
            "--print", "after_move:CHANNEL=%(channel,uploader,uploader_id)s",
            "--print", "after_move:filepath", url]
     p = _track(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                encoding="utf-8", errors="replace"))
+                                encoding="utf-8", errors="replace", **own_group()))
     try:
         return _follow_download(p, progress, cancel, info)
     finally:

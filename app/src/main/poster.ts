@@ -309,7 +309,8 @@ async function step(p: Poster): Promise<void> {
 
     if (plat === 'youtube' && !p.kidsDone) p.kidsDone = !!(await evaluate<boolean>(p, '__cs.ytNotForKids()'))
 
-    const want: ['caption' | 'title', string][] = [['title', p.prep.title] as ['title', string], ['caption', p.prep.caption] as ['caption', string]].filter(([, t]) => t)
+    // a caption of only spaces counts as none (its empty normal form would match any page text)
+    const want: ['caption' | 'title', string][] = [['title', p.prep.title] as ['title', string], ['caption', p.prep.caption] as ['caption', string]].filter(([, t]) => norm(t ?? ''))
     const now = Date.now()
     for (const [kind, text] of want) {
       const current = await evaluate<string | null>(p, `__cs.text(${pj}, '${kind}')`)
@@ -362,8 +363,19 @@ async function onAction(p: Poster, action: string, link: string): Promise<void> 
   }
 }
 
-/** Open the posting window for a queued post (or bring it to the front if it's already open). */
-export async function openPoster(postId: number): Promise<{ ok: boolean; error?: string }> {
+const opening = new Map<number, Promise<{ ok: boolean; error?: string }>>()
+
+/** Open the posting window for a queued post (or bring it to the front if it's already open).
+ * A second click while it is still opening waits for the first instead of opening a twin. */
+export function openPoster(postId: number): Promise<{ ok: boolean; error?: string }> {
+  const busy = opening.get(postId)
+  if (busy) return busy
+  const run = openPosterNow(postId).finally(() => opening.delete(postId))
+  opening.set(postId, run)
+  return run
+}
+
+async function openPosterNow(postId: number): Promise<{ ok: boolean; error?: string }> {
   const open = posters.get(postId)
   if (open && !open.win.isDestroyed()) { open.win.show(); open.win.focus(); return { ok: true } }
   let prep: Prepared
@@ -399,7 +411,7 @@ export async function openPoster(postId: number): Promise<{ ok: boolean; error?:
     clearInterval(p.timer)
     try { if (site.webContents.debugger.isAttached()) site.webContents.debugger.detach() } catch { /* closed */ }
     site.webContents.close()
-    posters.delete(postId)
+    if (posters.get(postId) === p) posters.delete(postId)
   })
   return { ok: true }
 }

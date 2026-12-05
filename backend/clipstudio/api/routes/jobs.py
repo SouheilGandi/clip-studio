@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from ... import preview, publish
+from ...db import ACTIVE
 from ..context import AppContext, guard, job_preview
 from ..models import KeyNames, WritePosts, NewClip, NewEdit, DraftEdit, PickMore, NewJobs, JobEdit
 
@@ -64,7 +65,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         job = db.job(jid)
         if not job:
             raise HTTPException(404, "job not found")
-        if job["status"] in ("queued", "downloading", "transcribing", "picking", "rendering"):
+        if job["status"] == "queued" or job["status"] in ACTIVE or queue.is_running(jid):
             raise HTTPException(409, "cancel the job first")
         db.delete_job(jid)  # files on disk are kept
         hub.publish({"type": "job_deleted", "job_id": jid})

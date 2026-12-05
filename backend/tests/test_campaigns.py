@@ -152,3 +152,13 @@ def test_campaign_frame_for_logo_placement(tmp_path, sample_video):
         db.update_job(jid, workdir=str(work), duration=12.0, status="done")
         r = client.get(f"/campaigns/{cid}/frame")
         assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and len(r.content) > 1000
+
+
+def test_instagram_is_strict_unless_the_rules_say_otherwise():
+    from clipstudio.campaigns import normalize_rules
+    r = normalize_rules({})
+    assert r["platform_rules"]["instagram"]["strictness"] == "strict"
+    assert r["platform_rules"]["tiktok"]["strictness"] == "normal"
+    r = normalize_rules({"platform_rules": {"instagram": {"strictness": "normal"}}, "transition": "zoom"})
+    assert r["platform_rules"]["instagram"]["strictness"] == "normal" and r["transition"] == "zoom"
+    assert normalize_rules({"transition": "nope"})["transition"] is None

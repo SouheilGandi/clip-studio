@@ -47,6 +47,8 @@ export interface CampaignRules {
   captions: boolean | null
   hook_title: boolean | null
   x_style?: 'headline' | 'vertical'
+  /** default transition between an edit's moments (null = fade) */
+  transition?: Transition | null
   logo_required: boolean
   logo_position: LogoPos
   logo_scale: number
@@ -169,7 +171,7 @@ export const TRANSITIONS: { id: Transition; label: string }[] = [
  *  (video) it comes from when that isn't the edit's own. */
 export interface EditPart { s: number; e: number; tr: Transition; job?: number }
 export interface ClipEdit { kind: EditKind; parts: EditPart[]; total?: number }
-export const EDIT_LIMITS = { tr: 0.4, minPart: 1, maxPart: 15, minParts: 2, maxParts: 6, minTotal: 15, maxTotal: 60 }
+export const EDIT_LIMITS = { tr: 0.4, minPart: 3, maxPart: 15, minParts: 2, maxParts: 6, minTotal: 15, maxTotal: 60 }
 /** Length of an edit: the moments back to back, each transition overlapping its neighbours. */
 export const editTotal = (parts: { s: number; e: number }[]) =>
   parts.reduce((t, p) => t + (p.e - p.s), 0) - Math.max(0, parts.length - 1) * EDIT_LIMITS.tr
@@ -284,6 +286,8 @@ export interface Framing {
 export interface Overlay { file: string; x: number; y: number; w: number; opacity: number; s: number | null; e: number | null }
 
 export interface ClipLook {
+  /** the campaign's default transition for new moments of an edit */
+  transition?: Transition
   layout: ClipLayout
   source_height: number
   overlays: Overlay[]
