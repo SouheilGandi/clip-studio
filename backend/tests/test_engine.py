@@ -170,3 +170,40 @@ def test_camera_commands_do_not_drift_across_cuts():
         reframe.window_at = orig
     times = [float(l.split()[0]) for l in txt.strip().splitlines()]
     assert min(t for t in times if t >= 0.62) == pytest.approx(0.62, abs=1e-6)  # third span starts at 0.62 s
+
+
+def test_download_reports_progress_for_hls(tmp_path, sample_video, monkeypatch):
+    """Real yt-dlp on an HLS playlist (how Kick serves videos) reports progress.
+    `--print` used to make yt-dlp quiet, so no download ever showed any progress."""
+    import functools
+    import http.server
+    import subprocess
+    import threading
+    www = tmp_path / "www"
+    www.mkdir()
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(sample_video), "-c", "copy",
+                    "-hls_time", "2", "-hls_playlist_type", "vod",
+                    "-hls_segment_filename", str(www / "s%03d.ts"), str(www / "v.m3u8")], check=True)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(www))
+    handler.log_message = lambda *a: None
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    seen = []
+    try:
+        out = engine.download(f"http://127.0.0.1:{srv.server_port}/v.m3u8", tmp_path / "dl",
+                              progress=lambda f, m: seen.append(f))
+    finally:
+        srv.shutdown()
+    assert out.exists() and out.suffix == ".mp4"
+    assert len(seen) > 2 and seen == sorted(seen) and seen[-1] == 1.0
+
+
+def test_download_progress_from_ffmpeg_time():
+    """When yt-dlp hands an HLS video to ffmpeg there is no percent, only ffmpeg's time=."""
+    from clipstudio.engine.downloader import _fraction
+    assert _fraction("[download]  42.5% of ~ 1.20GiB at 3MiB/s ETA 00:10 (frag 5/300)", 0) == 0.425
+    assert _fraction("size=  6041kB time=00:01:30.00 bitrate=1236.9kbits/s speed=2x", 600) == 0.15
+    assert _fraction("size=  6041kB time=00:01:30.00 bitrate=1236.9kbits/s", 0) is None
+    assert _fraction("[download] Destination: a.mp4", 600) is None

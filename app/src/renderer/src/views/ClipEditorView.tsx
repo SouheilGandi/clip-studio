@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Overlay, Segment, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { CLIP_STATUS } from '@/lib/status'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
@@ -15,7 +16,15 @@ import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PlatformsPanel, RuleChecks } from '@/components/Publish'
 import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/MomentStrip'
-import { CaptionsPanel, cutRanges, ImagesPanel, paddedRange, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
+import { useFonts, usePresets } from '@/components/editor/hooks'
+import { ImagesPanel } from '@/components/editor/ImagesPanel'
+import { LayoutPanel } from '@/components/editor/LayoutPanel'
+import { LivePreview } from '@/components/editor/LivePreview'
+import { MotionPanel } from '@/components/editor/MotionPanel'
+import { StylePanel } from '@/components/editor/StylePanel'
+import { cutRanges, paddedRange, rechunk } from '@/lib/captions'
+import { MotionPreview, pickMusic } from '@/lib/motion'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
@@ -39,11 +48,6 @@ function newPlatformTabs() {
   try { return !localStorage.getItem('cs.tip.platform-tabs') } catch { return false }
 }
 
-const STATUS: Record<Clip['status'], { label: string; tone: 'neutral' | 'accent' | 'good' | 'bad' }> = {
-  pending: { label: 'waiting', tone: 'neutral' }, rendering: { label: 'processing', tone: 'accent' },
-  ready: { label: 'to review', tone: 'accent' }, approved: { label: 'approved', tone: 'good' },
-  rejected: { label: 'rejected', tone: 'bad' }, failed: { label: 'failed', tone: 'bad' }
-}
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const texts = (l: CaptionLine[]) => l.map((x) => x.text)
@@ -328,7 +332,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   })
   const addMoment = (s: number, e: number) => {
     if (!sj) return
-    const p = newPart(s, e, sj.duration ?? 0)
+    const p = newPart(s, e, sj.duration ?? 0, look?.transition)
     if (e - s > p.e - p.s + 0.05) toast('Moments are at most 15 s, so this one was shortened.', { tone: 'info' })
     if (collect === 'add') setEditDraft((d) => (d ? { ...d, parts: [...d.parts, sj.id === clip?.job_id ? p : { ...p, job: sj.id }] } : d))
     else setPicked((x) => [...x, { ...p, job: sj.id }])
@@ -424,7 +428,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     mode: motionMode, punches, sfx: doc.style.sfx ?? 'whoosh', sfxVolume: doc.style.sfx_volume ?? 60,
     music: musicFile, musicVolume: doc.style.music_volume ?? 25, duck: doc.style.music_duck !== false
   } : undefined
-  const st = clip ? STATUS[clip.status] : null
+  const status = clip ? CLIP_STATUS[clip.status] : null
   const canUndo = history.current.stack.length > 0
 
   return (
@@ -450,7 +454,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
         <Button size="sm" variant="ghost" disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={14} /> Undo</Button>
         {job && <Button size="sm" variant={source ? 'secondary' : 'ghost'} onClick={() => setSource(!source)}
           title="Look around the original video, drag a new range, or ask for more clips"><Film size={14} /> Original video</Button>}
-        {st && <Badge tone={st.tone}>{st.label}</Badge>}
+        {status && <Badge tone={status.tone}>{status.label}</Badge>}
         {clip && (clip.status === 'approved' || clip.status === 'rejected') ? (
           <Button size="sm" onClick={() => review('reset')} disabled={!!busy}><RotateCcw size={14} /> Back to review</Button>
         ) : (

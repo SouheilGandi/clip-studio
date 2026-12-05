@@ -19,6 +19,7 @@ from .ai import build_prompt, learn, pick_clips, picker, signals, usage
 from .campaigns import apply_campaign
 from .db import DB
 from .settings import Settings, app_home
+from .paths import source_video
 
 
 def _clean_edges(words: list[dict], s: float, e: float) -> tuple[bool, bool]:
@@ -58,7 +59,7 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     duration = job.get("duration") or segs[-1]["e"]
     s = settings.get()
     opts = {**s, **(job.get("options") or {})}
-    campaign = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+    campaign = db.campaign_of(job)
     opts, _render, guidance = apply_campaign(opts, dict(s["render"]), campaign, set(job.get("options") or {}))
     n, mn, mx = int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"])
     words = picker.all_words(segs)
@@ -79,7 +80,7 @@ def compare_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     log(f"[{job['id']}] smart picker")
     t0 = time.time()
     try:
-        src = next(workdir.glob("source.*"), None)
+        src = source_video(workdir)
         sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration,
                               picker.all_words(segs))
         taste = learn.prompt_block(learn.summarize(db.feedback_clips(job.get("campaign_id"), exclude_job=job["id"])))
@@ -108,11 +109,11 @@ def usage_job(db: DB, settings: Settings, job: dict, log=print) -> str:
     duration = job.get("duration") or segs[-1]["e"]
     s = settings.get()
     opts = {**s, **(job.get("options") or {})}
-    campaign = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+    campaign = db.campaign_of(job)
     opts, _render, guidance = apply_campaign(opts, dict(s["render"]), campaign, set(job.get("options") or {}))
     n, mn, mx = int(opts["num_picks"]), int(opts["min_len"]), int(opts["max_len"])
     words = picker.all_words(segs)
-    src = next(workdir.glob("source.*"), None)
+    src = source_video(workdir)
     sig = picker.Signals(signals.collect(workdir, src, job.get("source") or "", duration, log), duration, words)
     lines = [f"## {job.get('title') or job['source']} (project {job['id']}, {engine.fmt_ts(duration)})", ""]
     runs = {"before": {**opts, "claude_final_model": "opus", "claude_scan_effort": "", "claude_final_effort": "",

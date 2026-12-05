@@ -29,8 +29,8 @@ TRANSITIONS = {"fade": "fade", "dip": "fadeblack", "swipe": "slideleft", "zoom":
 DEFAULT_TR = "fade"
 TR_S = 0.4             # transition length (the two moments overlap this long)
 MIN_PARTS, MAX_PARTS = 2, 6
-MIN_PART_S, MAX_PART_S = 1.0, 15.0   # limits for a moment you trim by hand
-AI_MIN_PART_S = 3.0    # the AI's moments are 3-15 s
+MIN_PART_S, MAX_PART_S = 3.0, 15.0   # every moment is 3-15 s, picked by the AI or trimmed by hand
+AI_MIN_PART_S = MIN_PART_S
 MIN_TOTAL_S, MAX_TOTAL_S = 15.0, 60.0
 CARD_S = 1.2           # number cards ("#3") show this long at the start of each moment
 
@@ -59,9 +59,11 @@ def total(parts: list[dict]) -> float:
     return offsets(parts)[-1] + part_len(parts[-1])
 
 
-def clean(edit: dict | None, duration=None, strict_total: bool = True) -> dict:
+def clean(edit: dict | None, duration=None, strict_total: bool = True, default_tr: str | None = None) -> dict:
     """A valid edit or EditError with a reason a person can read. `duration` = the source's length
-    (a number), or a function giving the length of a part's project (job id or None)."""
+    (a number), or a function giving the length of a part's project (job id or None).
+    `default_tr` = the transition for moments that name none (the campaign's default)."""
+    default_tr = default_tr if default_tr in TRANSITIONS else DEFAULT_TR
     if not isinstance(edit, dict):
         raise EditError("an edit needs its moments")
     kind = edit.get("kind") if edit.get("kind") in KINDS else "compilation"
@@ -71,7 +73,7 @@ def clean(edit: dict | None, duration=None, strict_total: bool = True) -> dict:
             s, e = max(0.0, float(p["s"])), float(p["e"])
         except (KeyError, TypeError, ValueError):
             continue
-        tr = p.get("tr") if p.get("tr") in TRANSITIONS else DEFAULT_TR
+        tr = p.get("tr") if p.get("tr") in TRANSITIONS else default_tr
         job = p.get("job")
         try:
             job = int(job) if job not in (None, "") else None
