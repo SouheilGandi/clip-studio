@@ -7,7 +7,7 @@ import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/field'
 import { Progress } from '@/components/ui/progress'
 

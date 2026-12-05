@@ -6,7 +6,7 @@ The punch times of one clip live in its layout (layout.punches, None = automatic
 
 Everything here is free: sound effects are synthesised (no downloads, no licences) and music
 comes from the user's own folder (<home>/music). The app's live preview mirrors the timing
-constants below, so keep ClipEditor.tsx (MOTION) in sync.
+constants below, so keep app/src/renderer/src/lib/motion.ts (MOTION) in sync.
 """
 from __future__ import annotations
 

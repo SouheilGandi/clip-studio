@@ -15,7 +15,15 @@ import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PlatformsPanel, RuleChecks } from '@/components/Publish'
 import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/MomentStrip'
-import { CaptionsPanel, cutRanges, ImagesPanel, paddedRange, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
+import { useFonts, usePresets } from '@/components/editor/hooks'
+import { ImagesPanel } from '@/components/editor/ImagesPanel'
+import { LayoutPanel } from '@/components/editor/LayoutPanel'
+import { LivePreview } from '@/components/editor/LivePreview'
+import { MotionPanel } from '@/components/editor/MotionPanel'
+import { StylePanel } from '@/components/editor/StylePanel'
+import { cutRanges, paddedRange, rechunk } from '@/lib/captions'
+import { MotionPreview, pickMusic } from '@/lib/motion'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
