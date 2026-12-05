@@ -149,3 +149,24 @@ def test_rules_keep_logo_spot_in_range():
     r = normalize_rules({"logo_x": 1.7, "logo_y": "0.25"})
     assert r["logo_x"] == 1.0 and r["logo_y"] == 0.25
     assert normalize_rules({})["logo_x"] is None
+
+
+def test_parse_rate_handles_bad_ffprobe_output():
+    assert engine.parse_rate("30000/1001") == pytest.approx(29.97, abs=0.01)
+    assert engine.parse_rate("25") == 25.0
+    assert engine.parse_rate("0/0") == 0.0 and engine.parse_rate("") == 0.0
+
+
+def test_camera_commands_do_not_drift_across_cuts():
+    an = {"W": 1920, "H": 1080, "n": 0, "bars": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}}
+    keeps = [(0.0, 0.31), (1.0, 1.31), (2.0, 2.31)]  # 0.31 s spans: not whole frames at 10 fps
+    from clipstudio import reframe
+    times = []
+    orig = reframe.window_at
+    try:
+        reframe.window_at = lambda an, path, t, zoom: ((t * 0.1) % 0.4, 0.0, 0.3, 1.0)
+        txt = engine.camera_commands(an, [], 0, 0, 10, keeps)
+    finally:
+        reframe.window_at = orig
+    times = [float(l.split()[0]) for l in txt.strip().splitlines()]
+    assert min(t for t in times if t >= 0.62) == pytest.approx(0.62, abs=1e-6)  # third span starts at 0.62 s

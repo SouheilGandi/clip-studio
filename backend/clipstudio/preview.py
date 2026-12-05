@@ -80,4 +80,7 @@ def make(workdir: Path, src: Path, start: float, end: float, duration: float | N
 def _trim(folder: Path) -> None:
     files = sorted((f for f in folder.glob("*.mp4") if NAME.match(f.name)), key=lambda f: f.stat().st_mtime)
     for f in files[:-KEEP]:
-        f.unlink(missing_ok=True)
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:  # Windows: still open in the editor, removed on a later trim
+            pass

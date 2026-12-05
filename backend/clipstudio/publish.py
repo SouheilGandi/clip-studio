@@ -391,11 +391,15 @@ def export_clips(clips: list[tuple[dict, dict]], dest: Path, x_files: dict | Non
     platforms = {clip id: [platforms]}: which post texts go in its text file (default: all)."""
     dest.mkdir(parents=True, exist_ok=True)
     out = []
+    used: set[str] = set()
     for c, job in clips:
         src = Path(c["path"]) if c.get("path") else None
         if not src or not src.exists():
             continue
         name = f"{engine.slug(job.get('title') or 'video', 24)}_{c['idx']:02d}_{engine.slug(c.get('title') or 'clip', 40)}"
+        if name in used:  # two projects whose titles start the same: keep both clips
+            name += f"_p{job.get('id')}"
+        used.add(name)
         target = dest / f"{name}.mp4"
         shutil.copy2(src, target)
         xf = (x_files or {}).get(c["id"])
@@ -425,8 +429,14 @@ def cleanup_sources(jobs: list[dict], days: float, now: float | None = None,
         if not srcs:
             continue
         srcs += list(wd.glob("edits/*/source.mp4"))  # edits' working videos (made again from the source)
+        busy = []
         for s in srcs:
-            s.unlink(missing_ok=True)
+            try:
+                s.unlink(missing_ok=True)
+            except OSError:  # Windows: open in a preview or render right now, try next round
+                busy.append(s)
+        if any(b.name.startswith("source.") and b.parent == wd for b in busy):
+            continue
         log(f"freed source video of project {j['id']}")
         done.append(j["id"])
     return done

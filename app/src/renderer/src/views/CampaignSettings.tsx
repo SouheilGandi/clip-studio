@@ -270,10 +270,18 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [fromAi, setFromAi] = useState(false)
 
+  // the change waiting for its auto-save: sent at once if you open another campaign first
+  const pending = useRef<{ id: number; body: Parameters<Api['editCampaign']>[1] } | null>(null)
+
   // a different campaign was opened: reset the form
   useEffect(() => {
     setName(campaign.name); setRulesText(campaign.rules_text); setRules(campaign.rules)
     setPdf(''); setFromAi(false); setSaving('idle')
+    return () => {
+      const p = pending.current
+      pending.current = null
+      if (p) api.editCampaign(p.id, p.body).catch((e) => toast.error(e))
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaign.id])
 
@@ -300,10 +308,14 @@ export function CampaignSettings({ api, campaign, onDelete }: { api: Api; campai
   // saved by itself a moment after each change, like the clip editor
   useEffect(() => {
     if (!dirty) return
+    const job = { id: campaign.id, body: { name: name.trim() || campaign.name, rules_text: rulesText, rules } }
+    pending.current = job
     const t = setTimeout(async () => {
+      if (pending.current !== job) return
+      pending.current = null
       setSaving('saving')
       try {
-        await api.editCampaign(campaign.id, { name: name.trim() || campaign.name, rules_text: rulesText, rules })
+        await api.editCampaign(job.id, job.body)
         setSaving('saved')
       } catch (e) {
         setSaving('idle')
