@@ -11,6 +11,7 @@ from .. import engine, preview, problems, publish
 from ..ai import build_prompt, learn, pick_clips, picker, signals, usage
 from ..ai.base import ProviderError
 from ..db import ACTIVE, UNFINISHED_CLIP
+from ..paths import source_video
 
 
 def num_edits(opts: dict):
@@ -112,7 +113,8 @@ class PipelineMixin:
     def _pick_more_safe(self, jid: int, count: int) -> None:
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         try:
-            job, workdir, src, segs, opts, _, guidance = self._context(jid)
+            ctx = self._context(jid)
+            job, workdir, src, segs, opts, guidance = ctx.job, ctx.workdir, ctx.src, ctx.segs, ctx.opts, ctx.guidance
             existing = self.db.clips(jid)
             avoid = [(c["start"], c["end"]) for c in existing if not c.get("edit")]
             self._set(jid, status="picking", progress=0, message=f"asking the AI for {count} more moments")
@@ -187,7 +189,7 @@ class PipelineMixin:
 
         # 1. source video ------------------------------------------------
         workdir = Path(job["workdir"]) if job.get("workdir") else None
-        src = next(workdir.glob("source.*"), None) if workdir and workdir.exists() else None
+        src = source_video(workdir)
         if src is None:
             source = job["source"]
             local = Path(source.strip('"'))
@@ -251,7 +253,7 @@ class PipelineMixin:
                 raise engine.Cancelled()
             self._set(jid, status="picking", progress=0, message="asking the AI for the best moments")
             want_edits = num_edits(opts)
-            camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            camp = self.db.campaign_of(job)
             if want_edits == "auto" and camp and publish.edits_banned(camp["rules"], camp.get("rules_text") or ""):
                 want_edits = 0  # the campaign bans compilations: "AI decides" means none
             picks, provider = self._pick(jid, job, workdir, src, segs, duration, opts, guidance,

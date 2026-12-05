@@ -91,10 +91,10 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
     if d.get("split") is not None:
         out["split"] = _unit(d["split"], 0.2, 0.7)
     if isinstance(d.get("pip"), dict):
-        pp = d["pip"]
-        out["pip"] = {"shape": pp.get("shape") if pp.get("shape") in PIP_SHAPES else "rounded",
-                      "pos": pp.get("pos") if pp.get("pos") in PIP_POS else "tr",
-                      "size": _unit(pp.get("size") or 0.38, 0.2, 0.6)}
+        pip = d["pip"]
+        out["pip"] = {"shape": pip.get("shape") if pip.get("shape") in PIP_SHAPES else "rounded",
+                      "pos": pip.get("pos") if pip.get("pos") in PIP_POS else "tr",
+                      "size": _unit(pip.get("size") or 0.38, 0.2, 0.6)}
     if d.get("upscale") is not None:
         out["upscale"] = bool(d["upscale"])
     if not per_clip:
@@ -235,29 +235,29 @@ def seg_chain(spec: dict, opts: RenderOptions, an: dict, inp: str, out: str, k: 
         return ";".join(parts)
     if mode == "pip" and opts.cam:
         x, y, pw, ph = fill_window(an, f)
-        pp = {"shape": "rounded", "pos": "tr", "size": 0.38, **(opts.pip or {})}
+        pip = {"shape": "rounded", "pos": "tr", "size": 0.38, **(opts.pip or {})}
         cam = opts.cam
         cxp, cyp = _clamp(float(cam["x"]), 0, 0.98), _clamp(float(cam["y"]), 0, 0.98)
         cw, ch = min(float(cam["w"]), 1 - cxp) * W, min(float(cam["h"]), 1 - cyp) * H
-        bw_ = _even(OUT_W * _clamp(float(pp["size"]), 0.2, 0.6))
-        if pp["shape"] == "circle":
+        bubble_w = _even(OUT_W * _clamp(float(pip["size"]), 0.2, 0.6))
+        if pip["shape"] == "circle":
             side = min(cw, ch)
             ccx, ccy = cxp * W + (cw - side) / 2, cyp * H + (ch - side) / 2
             cw = ch = side
-            bh_ = bw_
+            bubble_h = bubble_w
             alpha = "if(lte(hypot(X-W/2\\,Y-H/2)\\,W/2-2)\\,255\\,0)"
         else:
             ccx, ccy = cxp * W, cyp * H
-            bh_ = _even(bw_ * ch / cw)
-            r = int(bw_ * 0.08)
+            bubble_h = _even(bubble_w * ch / cw)
+            r = int(bubble_w * 0.08)
             alpha = (f"if(gt(abs(X-W/2)\\,W/2-{r})*gt(abs(Y-H/2)\\,H/2-{r})*"
                      f"gt(hypot(abs(X-W/2)-(W/2-{r})\\,abs(Y-H/2)-(H/2-{r}))\\,{r})\\,0\\,255)")
         m = 44
-        ox = m if pp["pos"] in ("tl", "bl") else OUT_W - bw_ - m
-        oy = 200 if pp["pos"] in ("tl", "tr") else OUT_H - bh_ - 420
+        ox = m if pip["pos"] in ("tl", "bl") else OUT_W - bubble_w - m
+        oy = 200 if pip["pos"] in ("tl", "tr") else OUT_H - bubble_h - 420
         return (f"[{inp}]split=2[m{k}][w{k}];"
                 f"[m{k}]crop={pw}:{ph}:{x}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos{_sharpen(ph)},setsar=1[main{k}];"
-                f"[w{k}]crop={_even(cw)}:{_even(ch)}:{int(ccx)}:{int(ccy)},scale={bw_}:{bh_}:flags=lanczos,"
+                f"[w{k}]crop={_even(cw)}:{_even(ch)}:{int(ccx)}:{int(ccy)},scale={bubble_w}:{bubble_h}:flags=lanczos,"
                 f"format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='{alpha}',setsar=1[bub{k}];"
                 f"[main{k}][bub{k}]overlay={ox}:{oy}:format=auto,format=yuv420p[{out}]")
     if _follows(spec) and cmd_file:

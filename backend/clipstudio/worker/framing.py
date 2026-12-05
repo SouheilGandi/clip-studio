@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from .. import edits, engine, reframe
+from ..paths import job_source, source_video
 
 
 def _iou(a: dict, b: dict) -> float:
@@ -33,7 +34,7 @@ class FramingMixin:
             if jid not in cache:
                 j = job if jid == job.get("id") else (self.db.job(jid) or {})
                 wd = Path(j["workdir"]) if j.get("workdir") else None
-                cache[jid] = (j, next(wd.glob("source.*"), None) if wd and wd.exists() else None)
+                cache[jid] = (j, source_video(wd))
             return cache[jid]
 
         def src(jid):
@@ -72,7 +73,7 @@ class FramingMixin:
         `segs=False` skips reading the project's transcript where it isn't needed."""
         job = job or self.db.job(c["job_id"]) or {}
         workdir = Path(job["workdir"]) if job.get("workdir") else None
-        src = next(workdir.glob("source.*"), None) if workdir else None
+        src = source_video(workdir)
         if not src:
             raise ValueError("source video not found")
         if c.get("edit") and c.get("id"):
@@ -166,5 +167,5 @@ class FramingMixin:
                 "tracks": [{"id": t["id"], "f": [p[:5] for p in t["f"]]} for t in an["tracks"]]}
 
     def framing_size(self, job: dict) -> tuple[int, int] | None:
-        src = next(Path(job["workdir"]).glob("source.*"), None) if job.get("workdir") else None
+        src = job_source(job)
         return reframe.probe_size(src) if src else None

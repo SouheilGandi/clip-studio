@@ -13,11 +13,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 from .. import engine, styles
 from ..campaigns import apply_campaign
 from ..db import ACTIVE, DB
 from ..events import EventHub
+from ..paths import source_video
 from ..settings import Settings
 from .drafts import DraftsMixin
 from .editor import EditorMixin
@@ -26,6 +28,17 @@ from .library import LibraryMixin
 from .pipeline import PipelineMixin
 from .rendering import RenderingMixin
 from .texts import TextsMixin
+
+
+class JobContext(NamedTuple):
+    """Everything about a project a render or a new pick needs, read fresh from disk and settings."""
+    job: dict
+    workdir: Path
+    src: Path                       # the source video
+    segs: list                      # transcript segments with word timings
+    opts: dict                      # app settings < campaign rules < job options
+    render: engine.RenderOptions
+    guidance: str                   # campaign rules for the AI picker
 
 
 class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsMixin, TextsMixin, LibraryMixin):
@@ -121,20 +134,22 @@ class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsM
         job_opts = job.get("options") or {}
         opts = {**s, **job_opts}
         render = {**s["render"], **(job_opts.get("render") or {})}
-        campaign = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        campaign = self.db.campaign_of(job)
         opts, render, guidance = apply_campaign(opts, render, campaign, set(job_opts))
         for k, v in (job_opts.get("render") or {}).items():
             render[k] = v  # explicit upload choices (crop mode...) still win
         return opts, engine.RenderOptions.from_dict(render), guidance
 
-    def _context(self, jid: int):
+    def _context(self, jid: int) -> "JobContext":
         job = self.db.job(jid)
         assert job and job.get("workdir")
         workdir = Path(job["workdir"])
-        src = next(workdir.glob("source.*"))
+        src = source_video(workdir)
+        if not src:
+            raise ValueError("the source video was already cleaned up")
         segs = json.loads((workdir / "transcript.json").read_text(encoding="utf-8"))
         opts, render_opts, guidance = self._options(job)
-        return job, workdir, src, segs, opts, render_opts, guidance
+        return JobContext(job, workdir, src, segs, opts, render_opts, guidance)
 
     def _submit(self, jid: int) -> None:
         self.pool.submit(self._run_safe, jid)

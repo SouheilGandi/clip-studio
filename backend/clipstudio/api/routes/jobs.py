@@ -11,6 +11,7 @@ from ... import preview, publish
 from ...db import ACTIVE
 from ..context import AppContext, guard, job_preview
 from ..models import KeyNames, WritePosts, NewClip, NewEdit, DraftEdit, PickMore, NewJobs, JobEdit
+from ...paths import job_source as source_of
 
 
 def register(app: FastAPI, ctx: AppContext) -> None:
@@ -74,7 +75,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
     @app.get("/jobs/{jid}/source")
     def job_source(jid: int):
         job = db.job(jid)
-        src = next(Path(job["workdir"]).glob("source.*"), None) if job and job.get("workdir") else None
+        src = source_of(job)
         if not src:
             raise HTTPException(404, "source video not found")
         return FileResponse(src, media_type="video/mp4")
@@ -113,7 +114,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         job = db.job(jid)
         if not job:
             raise HTTPException(404, "job not found")
-        camp = db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        camp = db.campaign_of(job)
         ban = publish.edits_banned(camp["rules"], camp.get("rules_text") or "") if camp else None
         return {"allowed": ban is None, "rule": ban}
 

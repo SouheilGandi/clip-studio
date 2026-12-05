@@ -8,6 +8,7 @@ from pathlib import Path
 from .. import edits, problems
 from ..ai import ask, usage
 from ..ai.base import ProviderError
+from ..paths import job_source
 
 
 class DraftsMixin:
@@ -33,7 +34,7 @@ class DraftsMixin:
             same = j.get("campaign_id") == campaign_id if campaign_id is not None else \
                 (j.get("campaign_id") is None or j.get("campaign_id") not in camps)
             if same and j["status"] == "done" and j.get("workdir") and \
-                    (Path(j["workdir"]) / "transcript.json").exists() and next(Path(j["workdir"]).glob("source.*"), None):
+                    (Path(j["workdir"]) / "transcript.json").exists() and job_source(j):
                 out.append(j)
         return out
 

@@ -13,6 +13,7 @@ from ..events import EventHub
 from ..publisher import Publisher
 from ..settings import Settings
 from ..worker import JobQueue
+from ..paths import job_source
 
 
 @dataclass
@@ -34,7 +35,7 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 def job_preview(db: DB, jid: int, start: float, end: float) -> dict:
     """A light copy of [start, end] of a project's source for the editor (made on first ask)."""
     job = db.job(jid)
-    src = next(Path(job["workdir"]).glob("source.*"), None) if job and job.get("workdir") else None
+    src = job_source(job)
     if not src:
         raise HTTPException(404, "source video not found")
     try:

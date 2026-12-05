@@ -70,11 +70,7 @@ class TextsMixin:
                  and (clip_ids is None or c["id"] in clip_ids) and not (only_missing and c.get("post"))]
         if not clips:
             return 0
-        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
-        lang = None
-        if job.get("workdir") and (Path(job["workdir"]) / "meta.json").exists():
-            lang = json.loads((Path(job["workdir"]) / "meta.json").read_text(encoding="utf-8")).get("language")
-        rules = (camp or {}).get("rules") or {}
+        rules, lang = self._rules_lang(job)
         names = (job.get("options") or {}).get("key_names")
         if names is None:
             try:
@@ -95,7 +91,8 @@ class TextsMixin:
         return len(posts)
 
     def _rules_lang(self, job: dict) -> tuple[dict, str | None]:
-        camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+        """The project's campaign rules and the language Whisper heard (None if unknown)."""
+        camp = self.db.campaign_of(job)
         lang = None
         if job.get("workdir") and (Path(job["workdir"]) / "meta.json").exists():
             lang = json.loads((Path(job["workdir"]) / "meta.json").read_text(encoding="utf-8")).get("language")

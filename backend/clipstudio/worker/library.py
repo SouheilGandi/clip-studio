@@ -63,7 +63,7 @@ class LibraryMixin:
                     problems.note_exception("x version")
         plats = {}
         for c, job in picked:
-            camp = self.db.campaign(job["campaign_id"]) if job.get("campaign_id") else None
+            camp = self.db.campaign_of(job)
             plats[c["id"]] = publish.clip_platforms(c, (camp or {}).get("rules") or {})
         files = publish.export_clips(picked, dest, x_files, plats)
         now = time.time()
