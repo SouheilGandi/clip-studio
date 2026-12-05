@@ -100,6 +100,45 @@ class JobQueue:
         p = Path(job["workdir"]) / "transcript.json" if job.get("workdir") else None
         return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else []
 
+    def sources(self, job: dict):
+        """(video, transcript, length) functions of a part's project, for edits whose moments
+        come from several videos (edits.py): None = `job` itself."""
+        cache: dict = {}
+
+        def get(jid):
+            jid = job.get("id") if jid is None else jid
+            if jid not in cache:
+                j = job if jid == job.get("id") else (self.db.job(jid) or {})
+                wd = Path(j["workdir"]) if j.get("workdir") else None
+                cache[jid] = (j, next(wd.glob("source.*"), None) if wd and wd.exists() else None)
+            return cache[jid]
+
+        def src(jid):
+            j, v = get(jid)
+            if not v:
+                raise ValueError(f"the source video of {j.get('title') or 'a project'} is missing (cleaned up?)")
+            return v
+        segs_cache: dict = {}
+
+        def segs(jid):
+            if jid not in segs_cache:
+                segs_cache[jid] = self._segs(get(jid)[0])
+            return segs_cache[jid]
+
+        def dur(jid):
+            j, _v = get(jid)
+            if not j:
+                raise ValueError("a moment comes from a project that no longer exists")
+            return j.get("duration")
+        return src, segs, dur
+
+    def with_text(self, c: dict, job: dict) -> dict:
+        """An edit with what its moments say (from every video it uses), for post texts and rule checks."""
+        if not c.get("edit"):
+            return c
+        _src, segs, _dur = self.sources(job)
+        return {**c, "edit_text": edits.text_of(segs, c["edit"]["parts"])}
+
     def checks(self, job: dict, clips: list[dict]) -> dict[int, list]:
         """Campaign rule check for each clip of a project."""
         if not job.get("campaign_id"):
@@ -111,7 +150,7 @@ class JobQueue:
         _opts, render, _g = self._options(job)
         has_logo = bool(camp.get("logo_path") and Path(camp["logo_path"]).exists())
         names = (job.get("options") or {}).get("key_names") or []
-        return {c["id"]: publish.rule_check(c, segs, camp["rules"], render, has_logo, names,
+        return {c["id"]: publish.rule_check(self.with_text(c, job), segs, camp["rules"], render, has_logo, names,
                                             camp.get("rules_text") or "") for c in clips}
 
     def key_names(self, jid: int, detect: bool = False) -> list[str]:
@@ -162,7 +201,7 @@ class JobQueue:
                 names = self.key_names(jid)
             except ValueError:
                 names = []
-        prompt = publish.post_prompt(clips, self._segs(job), rules, lang, names)
+        prompt = publish.post_prompt([self.with_text(c, job) for c in clips], self._segs(job), rules, lang, names)
         ids = [c["id"] for c in clips]
         try:
             posts, _provider = ask(prompt, self.settings.get(), parse=lambda raw: publish.parse_posts(raw, ids))
@@ -190,7 +229,7 @@ class JobQueue:
         job = self.db.job(c["job_id"]) or {}
         rules, lang = self._rules_lang(job)
         try:
-            titles, _p = ask(publish.titles_prompt(c, self._segs(job), rules, lang), self.settings.get(),
+            titles, _p = ask(publish.titles_prompt(self.with_text(c, job), self._segs(job), rules, lang), self.settings.get(),
                              parse=publish.parse_titles)
         except ProviderError as e:
             raise ValueError(str(e))
@@ -333,7 +372,7 @@ class JobQueue:
         if edit is not None:
             if not c.get("edit"):
                 raise ValueError("this clip is not an edit")
-            new = edits.clean({**c["edit"], **edit}, dur)
+            new = edits.clean({**c["edit"], **edit}, self.sources(job or {})[2])
             if new["parts"] != c["edit"]["parts"] or new["kind"] != c["edit"]["kind"]:
                 c = {**c, "edit": new}
                 start, end = 0.0, edits.total(new["parts"])
@@ -414,7 +453,8 @@ class JobQueue:
             raise ValueError("source video not found")
         if c.get("edit") and c.get("id"):
             with self._framing_lock(f"edit:{c['id']}"):
-                video, esegs, total = edits.ensure(workdir, c["id"], src, self._segs(job), c["edit"], cancel)
+                vsrc, vsegs, _d = self.sources(job)
+                video, esegs, total = edits.ensure(workdir, c["id"], vsrc, vsegs, c["edit"], cancel)
             return edits.folder(workdir, c["id"]), video, esegs, total
         return workdir, src, (self._segs(job) if segs else []), (float(job["duration"]) if job.get("duration") else None)
 
@@ -547,7 +587,10 @@ class JobQueue:
         style = self.style_for(c, job)
         segs = self._segs(job)
         if c.get("edit"):
-            segs = edits.remap_segs(segs, c["edit"]["parts"])  # the same words the edit's video says
+            own = segs
+            _s, segs_of, _d = self.sources(job)
+            segs = edits.remap_segs(lambda j: own if j in (None, job.get("id")) else segs_of(j),
+                                    c["edit"]["parts"])  # the same words the edit's video says
         opts, render, _ = self._options(job) if job else ({}, engine.RenderOptions(), "")
         pad = self._pad(c, render)
         chunks = styles.effective_chunks(segs, c["start"] - pad, c["end"] + pad, style["words"], c.get("captions"))
@@ -617,7 +660,11 @@ class JobQueue:
         job = self.db.job(jid)
         if not job or not job.get("workdir"):
             raise KeyError("job has no video yet")
-        edit = edits.clean({"kind": kind, "parts": parts}, job.get("duration"))
+        _src, _segs, dur = self.sources(job)
+        edit = edits.clean({"kind": kind, "parts": parts}, dur)
+        for p in edit["parts"]:
+            if p.get("job") == jid:
+                p.pop("job")  # the edit's own project
         total = edits.total(edit["parts"])
         if total < edits.MIN_TOTAL_S - 0.05:
             raise ValueError(f"this edit is only {total:.0f} s, it needs at least {edits.MIN_TOTAL_S:g} s")
@@ -626,6 +673,107 @@ class JobQueue:
         self.hub.publish({"type": "clips", "job_id": jid})
         self.render_pool.submit(self._rerender_safe, cid)
         return self.db.clip(cid) or {}
+
+    # ------------------------------------------------------------- edits across videos
+    def draft_edit(self, campaign_id: int | None, theme: str = "", kind: str = "auto",
+                   clip_ids: list[int] | None = None, sources: list[str] | None = None) -> str:
+        """Ask the AI for one edit from the videos of a campaign (or from the clips you ticked),
+        in the background. New links are added to the campaign and processed first.
+        Progress and the result come as "edit_draft" events. Returns the draft's id."""
+        did = f"d{int(time.time() * 1000)}"
+        sources = [x.strip() for x in (sources or []) if x.strip()]
+        if not clip_ids and not sources and not self._draft_jobs(campaign_id):
+            raise ValueError("this campaign has no finished videos yet")
+        threading.Thread(target=self._draft_safe, args=(did, campaign_id, theme, kind, clip_ids, sources),
+                         daemon=True, name=f"draft-{did}").start()
+        return did
+
+    def _draft_jobs(self, campaign_id: int | None) -> list[dict]:
+        camps = {c["id"] for c in self.db.campaigns()}
+        out = []
+        for j in self.db.jobs():
+            same = j.get("campaign_id") == campaign_id if campaign_id is not None else \
+                (j.get("campaign_id") is None or j.get("campaign_id") not in camps)
+            if same and j["status"] == "done" and j.get("workdir") and \
+                    (Path(j["workdir"]) / "transcript.json").exists() and next(Path(j["workdir"]).glob("source.*"), None):
+                out.append(j)
+        return out
+
+    def _draft_event(self, did: str, status: str, message: str, **extra) -> None:
+        self.hub.publish({"type": "edit_draft", "id": did, "status": status, "message": message, **extra})
+
+    def _draft_safe(self, did, campaign_id, theme, kind, clip_ids, sources) -> None:
+        try:
+            self._draft(did, campaign_id, theme, kind, clip_ids, sources)
+        except Exception as e:
+            problems.note_exception("edit draft")
+            self._draft_event(did, "failed", f"The edit couldn't be made: {str(e)[:300]}")
+
+    def _draft(self, did, campaign_id, theme, kind, clip_ids, sources) -> None:
+        from .ai import draft as drafting
+        new_ids: list[int] = []
+        if sources:
+            new_ids = self.add(sources, {}, campaign_id)
+            self._draft_event(did, "working", f"Processing {len(new_ids)} new video{'s' if len(new_ids) != 1 else ''} first")
+            deadline = time.time() + 6 * 3600
+            while time.time() < deadline:
+                states = [(self.db.job(j) or {}).get("status") for j in new_ids]
+                if all(st in ("done", "failed", "cancelled", None) for st in states):
+                    break
+                time.sleep(3)
+            if clip_ids is not None and not any((self.db.job(j) or {}).get("status") == "done" for j in new_ids):
+                raise RuntimeError("the new videos failed to process")
+        if clip_ids:
+            picked = [c for c in (self.db.clip(i) for i in clip_ids) if c and not c.get("edit")]
+            # clips of the new videos join the ticked ones
+            picked += [c for j in new_ids for c in self.db.clips(j) if not c.get("edit")]
+            if not picked:
+                raise ValueError("tick at least one clip (edits can't be made from other edits)")
+            by_job: dict[int, list] = {}
+            for c in picked:
+                by_job.setdefault(c["job_id"], []).append(c)
+            jobs = [self.db.job(j) for j in by_job]
+        else:
+            jobs = self._draft_jobs(campaign_id)
+            by_job = {j["id"]: [c for c in self.db.clips(j["id"]) if not c.get("edit")] for j in jobs}
+        videos = []
+        for j in jobs:
+            if not j or not j.get("workdir"):
+                continue
+            segs = self._segs(j)
+            if segs:
+                videos.append({"job": j["id"], "title": j.get("title") or j["source"], "duration": j.get("duration"),
+                               "segs": segs, "clips": [(c["start"], c["end"]) for c in by_job.get(j["id"], [])]})
+        if not videos:
+            raise ValueError("no video with speech to make an edit from")
+        _o, _r, guidance = self._options(self.db.job(videos[0]["job"]) or {})
+        self._draft_event(did, "working", f"The AI is building the edit from {len(videos)} video{'s' if len(videos) != 1 else ''}")
+        prompt = drafting.draft_prompt(videos, theme, kind, guidance, picked=bool(clip_ids))
+        meter = usage.Meter()
+        try:
+            got, _prov = ask(prompt, {**self.settings.get(), usage.METER_KEY: meter},
+                             parse=drafting.parse_draft, tier="final")
+        except ProviderError as e:
+            raise RuntimeError(str(e))
+        edit = drafting.build(got, videos, kind)
+        own = edit["parts"][0]["job"]
+        for p in edit["parts"]:
+            if p["job"] == own:
+                p.pop("job")
+        total = edits.total(edit["parts"])
+        why = got["why"] + (f' (theme: "{theme.strip()}")' if theme.strip() else "")
+        cid = self.db.add_clip(own, 0.0, round(total, 2), got["title"], why.strip(), got["score"], None,
+                               by_ai=True, edit=edit)
+        self.db.update_clip(cid, status="rendering")
+        self.hub.publish({"type": "clips", "job_id": own})
+        self._draft_event(did, "working", "Stitching the edit", clip_id=cid)
+        self._rerender_safe(cid)
+        c = self.db.clip(cid) or {}
+        if c.get("status") == "failed":
+            raise RuntimeError(c.get("error") or "the edit failed to render")
+        n = len({p.get("job", own) for p in edit["parts"]})
+        self._draft_event(did, "done", f'New edit "{got["title"]}" is ready: {len(edit["parts"])} moments from '
+                                       f'{n} video{"s" if n != 1 else ""}, {total:.0f} s', clip_id=cid)
 
     def add_clip(self, jid: int, start: float, end: float, title: str = "") -> dict:
         job = self.db.job(jid)
