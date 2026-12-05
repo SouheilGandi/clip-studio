@@ -218,3 +218,109 @@ def test_make_and_change_an_edit_through_the_api(tmp_path, sample_video, monkeyp
         normal = next(x for x in client.get(f"/jobs/{jid}").json()["clips"] if not x["edit"])
         assert client.get(f"/clips/{normal['id']}/preview", params={"start": 0, "end": 5}).json()["url"].startswith(
             f"/jobs/{jid}/preview/")
+
+
+# ----------------------------------------------------------------- several videos (Part 2)
+@pytest.fixture(scope="session")
+def other_video(tmp_path_factory):
+    """A second, differently shaped video with no sound."""
+    p = tmp_path_factory.mktemp("media2") / "Other Talk.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30:duration=12",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(p)], check=True)
+    return p
+
+
+def test_build_joins_videos_of_different_shapes_and_silence(tmp_path, sample_video, other_video):
+    srcs = {None: sample_video, 9: other_video}
+    parts = [{"s": 1.0, "e": 5.0, "tr": "fade"}, {"s": 2.0, "e": 6.0, "tr": "swipe", "job": 9},
+             {"s": 6.0, "e": 9.0, "tr": "flash"}]
+    out = edits.build(lambda j: srcs[j], parts, tmp_path / "multi.mp4")
+    from clipstudio import reframe
+    assert reframe.probe_size(out) == (1280, 720)  # the first video's frame
+    assert abs(_len(out) - edits.total(parts)) < 0.3 and engine.has_audio(out)
+
+
+def test_remap_and_clean_per_project():
+    a = _segs("Alpha one two three four. Alpha five six seven eight.")
+    b = _segs("Bravo one two three four. Bravo five six seven eight.")
+    parts = [{"s": 0.0, "e": 2.5}, {"s": 0.0, "e": 2.5, "job": 7}]
+    out = edits.remap_segs(lambda j: b if j == 7 else a, parts)
+    assert out[0]["text"].startswith("Alpha") and out[1]["text"].startswith("Bravo")
+    ed = edits.clean({"parts": [{"s": 0, "e": 9}, {"s": 0, "e": 9, "job": "7"}]}, lambda j: 5.0 if j == 7 else 100)
+    assert ed["parts"][1] == {"s": 0, "e": 5.0, "tr": "fade", "job": 7}
+    assert edits.jobs_of(ed, 3) == [3, 7]
+
+
+def test_draft_prompt_and_build_map_videos_to_projects():
+    from clipstudio.ai import draft
+    va = {"job": 3, "title": "Podcast A", "duration": 30, "segs": _segs(STORY), "clips": [(3, 10)]}
+    vb = {"job": 8, "title": "Podcast B", "duration": 30, "segs": _segs(STORY), "clips": [(10, 21)]}
+    p = draft.draft_prompt([va, vb], "the comeback", "story")
+    assert "### Video 1: Podcast A" in p and "### Video 2: Podcast B" in p and "the comeback" in p
+    assert '"story"' in p
+    raw = json.dumps({"edit": "story", "title": "Broke to rich", "why": "loss then comeback", "score": 77, "moments": [
+        {"video": 1, "start": 3.3, "end": 9.8, "start_quote": "Nobody tells you this", "end_quote": "in one day."},
+        {"video": 2, "start": 10.0, "end": 13.6, "start_quote": "My bank called at", "end_quote": "in the morning.",
+         "transition": "dip"},
+        {"video": 2, "start": 13.8, "end": 20.8, "start_quote": "Then I rebuilt it", "end_quote": "the real lesson.",
+         "transition": "zoom"}]})
+    got = draft.parse_draft("Sure! " + raw)
+    ed = draft.build(got, [va, vb])
+    assert [p["job"] for p in ed["parts"]] == [3, 8, 8] and ed["kind"] == "story"
+    assert edits.MIN_TOTAL_S <= edits.total(ed["parts"]) <= edits.MAX_TOTAL_S
+    with pytest.raises(draft.DraftError):
+        draft.build({**got, "moments": got["moments"][:1]}, [va, vb])
+
+
+def test_long_videos_show_only_around_their_clips():
+    from clipstudio.ai import draft
+    long = [{"s": i * 10.0, "e": i * 10.0 + 9, "text": f"line {i} " + "word " * 60} for i in range(2000)]
+    txt = draft.videos_text([{"job": 1, "title": "Long", "duration": 20000, "segs": long, "clips": [(500, 540)]}])
+    assert "[500.0]" in txt and "[0.0]" not in txt
+
+
+def test_draft_an_edit_across_two_videos_through_the_api(tmp_path, sample_video, monkeypatch):
+    from conftest import FAKE_SEGS
+    from test_api import _wait
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+
+    def complete(prompt, s):
+        if prompt.startswith("You are a senior short-form editor"):
+            assert "### Video 1" in prompt and "### Video 2" in prompt and "money" in prompt
+            return json.dumps({"edit": "compilation", "title": "Money lessons", "why": "same lesson twice",
+                               "score": 70, "moments": [
+                                   {"video": 1, "start": 0.5, "end": 9.5, "start_quote": "Nobody tells you",
+                                    "end_quote": "then rebuilt it."},
+                                   {"video": 2, "start": 0.5, "end": 9.5, "start_quote": "Nobody tells you",
+                                    "end_quote": "then rebuilt it.", "transition": "flash"}]})
+        return '[{"start": 0.5, "end": 5, "title": "Money secret"}]'
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", complete)
+    copy = tmp_path / "Second Talk.mp4"
+    copy.write_bytes(sample_video.read_bytes())
+    with TestClient(api.create_app(home=tmp_path / "home")) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "mode": "center"}, "picker": "classic"})
+        camp = client.post("/campaigns", json={"name": "Money"}).json()["id"]
+        jid = client.post("/jobs", json={"sources": [str(sample_video)], "campaign_id": camp}).json()["ids"][0]
+        assert _wait(client, jid)["status"] == "done"
+        with client.websocket_connect("/ws") as ws:
+            r = client.post("/edits/draft", json={"campaign_id": camp, "theme": "money", "sources": [str(copy)]})
+            assert r.status_code == 200, r.text
+            ev = {}
+            end = time.time() + 180
+            while time.time() < end:
+                ev = ws.receive_json()
+                if ev.get("type") == "edit_draft" and ev["status"] in ("done", "failed"):
+                    break
+        assert ev["status"] == "done", ev
+        c = client.get(f"/clips/{ev['clip_id']}").json()
+        jobs = [p.get("job") for p in c["edit"]["parts"]]
+        assert c["status"] == "ready" and c["title"] == "Money lessons" and jobs[0] is None and jobs[1] not in (None, c["job_id"])
+        assert c["end"] == pytest.approx(edits.total(c["edit"]["parts"]), abs=0.05)
+        assert "money" in c["why"]
+        tr = client.get(f"/clips/{c['id']}/transcript").json()
+        assert len(tr) == 2 and all(t["text"].startswith("Nobody") for t in tr)
+        # an empty campaign can't draft
+        empty = client.post("/campaigns", json={"name": "Empty"}).json()["id"]
+        assert client.post("/edits/draft", json={"campaign_id": empty}).status_code == 409

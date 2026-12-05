@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, ChevronRight, Clapperboard, Film, FolderOpen, Inbox, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Clapperboard, Film, FolderOpen, Inbox, Layers, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
 import { ACTIVE, Api, Campaign, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
@@ -10,6 +10,7 @@ import { Card, CardBody } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/field'
 import { CampaignSettings } from '@/views/CampaignSettings'
 import { ExportButton } from '@/components/Publish'
+import { EditDraftDialog } from '@/components/EditDraftDialog'
 import { DeleteCampaignDialog } from '@/components/DeleteCampaignDialog'
 import { ClipEditorView } from '@/views/ClipEditorView'
 import { ClipGrid, GridTab } from '@/components/ClipGrid'
@@ -158,6 +159,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
   const [clipsTick, setClipsTick] = useState(0)
   const openCampaign = place.kind === 'campaign' ? place.id : place.kind === 'clip' ? place.campaignId : undefined
   const [deleting, setDeleting] = useState<Campaign | null>(null)
+  const [drafting, setDrafting] = useState(false)
 
   const byCampaign = useMemo(() => {
     const m = new Map<number | null, Job[]>()
@@ -228,8 +230,13 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
               <Trash2 size={15} />
             </Button>
           )}
+          <Button size="md" onClick={() => setDrafting(true)} disabled={!projects.some((j) => j.status === 'done')}
+            title="The AI stitches moments from several videos of this campaign into one edit">
+            <Layers size={15} /> New edit
+          </Button>
           <ExportButton api={api} campaignId={camp?.id ?? null} size="md" primary />
         </div>
+        {drafting && <EditDraftDialog api={api} campaignId={camp?.id ?? null} onClose={() => setDrafting(false)} />}
         {camp && tab === 'settings' ? (
           <CampaignSettings key={camp.id} api={api} campaign={camp} onDelete={() => setDeleting(camp)} />
         ) : tab === 'clips' ? (

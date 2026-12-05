@@ -48,6 +48,8 @@ def clip_text(segs, start: float, end: float) -> str:
 
 def text_for(clip: dict, segs) -> str:
     """What is said in a clip (`segs` = the project's transcript). An edit says what its moments say."""
+    if clip.get("edit_text") is not None:
+        return clip["edit_text"]
     if clip.get("edit"):
         from .edits import text_of
         return text_of(segs, clip["edit"].get("parts") or [])
