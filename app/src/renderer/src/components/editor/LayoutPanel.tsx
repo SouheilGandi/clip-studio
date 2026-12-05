@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw, ScanFace } from 'lucide-react'
 import { Api, CamBox, ClipLayout, Frame, Framing, LayoutMode, ShotMode } from '@/lib/api'
 import { fillWindow, FIT_ZOOM, specAt, Win } from '@/lib/framing'
-import { cn, fmtTime } from '@/lib/utils'
+import { cn, fmtTime, errorText } from '@/lib/utils'
+import { followPointer } from '@/lib/drag'
 import { Button } from '@/components/ui/button'
 import { Label, Select } from '@/components/ui/field'
 import { Check, Color, Slider } from '@/components/editor/controls'
@@ -46,9 +47,7 @@ function CamPicker({ source, at, cam, onChange }: {
       if (mode === 'move') onChange({ ...start, x: Math.min(1 - start.w, Math.max(0, start.x + dx)), y: Math.min(1 - start.h, Math.max(0, start.y + dy)) })
       else onChange({ ...start, w: Math.min(1 - start.x, Math.max(0.05, start.w + dx)), h: Math.min(1 - start.y, Math.max(0.05, start.h + dy)) })
     }
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    followPointer(move)
   }
   return (
     <div ref={box} className="relative overflow-hidden rounded-lg border border-line bg-black" style={{ aspectRatio: ratio }}>
@@ -94,7 +93,7 @@ export function LayoutPanel({ api, source, clipId, at, layout, channel, onChange
         none: 'No webcam found. Drag the box over it.'
       }[r.source])
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e))
+      setNote(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -125,7 +124,7 @@ export function LayoutPanel({ api, source, clipId, at, layout, channel, onChange
   }
   const shots = (framing?.shots ?? []).filter((s) => s.b > range[0] && s.a < range[1])
   const people = framing ? framing.tracks.length : 0
-  const pp = { shape: 'rounded' as const, pos: 'tr' as const, size: 0.38, ...(layout.pip ?? {}) }
+  const pipStyle = { shape: 'rounded' as const, pos: 'tr' as const, size: 0.38, ...(layout.pip ?? {}) }
 
   return (
     <div className="space-y-4">
@@ -221,17 +220,17 @@ export function LayoutPanel({ api, source, clipId, at, layout, channel, onChange
           <div className="flex flex-wrap items-center gap-1.5">
             <Label>Webcam</Label>
             {(['rounded', 'circle'] as const).map((sh) => (
-              <button key={sh} onClick={() => onChange({ ...layout, pip: { ...pp, shape: sh } })}
-                className={cn('rounded-md border px-3 py-1 text-xs capitalize cursor-pointer', pp.shape === sh ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>{sh}</button>
+              <button key={sh} onClick={() => onChange({ ...layout, pip: { ...pipStyle, shape: sh } })}
+                className={cn('rounded-md border px-3 py-1 text-xs capitalize cursor-pointer', pipStyle.shape === sh ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>{sh}</button>
             ))}
             {(['tl', 'tr', 'bl', 'br'] as const).map((ps) => (
-              <button key={ps} onClick={() => onChange({ ...layout, pip: { ...pp, pos: ps } })}
-                className={cn('rounded-md border px-2 py-1 text-xs cursor-pointer', pp.pos === ps ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>
+              <button key={ps} onClick={() => onChange({ ...layout, pip: { ...pipStyle, pos: ps } })}
+                className={cn('rounded-md border px-2 py-1 text-xs cursor-pointer', pipStyle.pos === ps ? 'border-accent bg-accent/15' : 'border-line hover:bg-panel-2')}>
                 {{ tl: '↖', tr: '↗', bl: '↙', br: '↘' }[ps]}
               </button>
             ))}
           </div>
-          <Slider label="Webcam size" value={Math.round(pp.size * 100)} min={20} max={60} suffix="% of width" onChange={(v) => onChange({ ...layout, pip: { ...pp, size: v / 100 } })} />
+          <Slider label="Webcam size" value={Math.round(pipStyle.size * 100)} min={20} max={60} suffix="% of width" onChange={(v) => onChange({ ...layout, pip: { ...pipStyle, size: v / 100 } })} />
         </div>
       )}
 
@@ -295,7 +294,7 @@ function UpscaleBox({ api, clipId, at, on, sourceHeight, win, onChange }: {
       const r = await api.upscalePreview(clipId, at, win)
       setPics({ v: r.v })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorText(e))
     } finally {
       setBusy(false)
     }

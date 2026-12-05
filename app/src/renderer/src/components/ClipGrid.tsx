@@ -3,6 +3,7 @@ import { AlertTriangle, Check, CheckSquare, Layers, Loader2, PackageCheck, Rotat
 import { ACTIVE, Api, byScore, Clip, Job } from '@/lib/api'
 import { EditDraftDialog } from '@/components/EditDraftDialog'
 import { cn, fmtTime } from '@/lib/utils'
+import { CLIP_STATUS } from '@/lib/status'
 import { toast } from '@/lib/toast'
 import { Button, Pills } from '@/components/ui/button'
 import { PostDialog } from '@/components/Posting'
@@ -17,12 +18,6 @@ const TABS: { id: GridTab; label: string; match: (c: Clip) => boolean }[] = [
   { id: 'all', label: 'All', match: () => true }
 ]
 
-const DOT: Record<Clip['status'], string> = {
-  pending: 'bg-muted', rendering: 'bg-muted', ready: 'bg-accent', approved: 'bg-good', rejected: 'bg-bad', failed: 'bg-bad'
-}
-const STATUS: Record<Clip['status'], string> = {
-  pending: 'waiting', rendering: 'processing', ready: 'to review', approved: 'approved', rejected: 'rejected', failed: 'failed'
-}
 
 function scoreTone(s: number) {
   return s >= 80 ? 'text-accent' : s >= 60 ? 'text-white' : 'text-white/70'
@@ -54,7 +49,7 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
               {clip.status === 'failed'
                 ? <span className="flex items-center gap-1.5 text-bad"><AlertTriangle size={14} /> failed</span>
                 : ready ? 'no preview'
-                : <span className="flex items-center gap-1.5"><Loader2 size={14} className="animate-spin" /> {STATUS[clip.status]}</span>}
+                : <span className="flex items-center gap-1.5"><Loader2 size={14} className="animate-spin" /> {CLIP_STATUS[clip.status].label}</span>}
             </div>
           )}
           <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/55 to-transparent" />
@@ -89,7 +84,7 @@ function ClipCard({ api, clip, picked, picking, onOpen, onPick }: {
         </button>
       )}
       <div className="mt-2.5 flex items-start gap-2 px-0.5">
-        <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', DOT[clip.status])} title={STATUS[clip.status]} />
+        <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', CLIP_STATUS[clip.status].dot)} title={CLIP_STATUS[clip.status].label} />
         <div className="min-w-0">
           <div className="line-clamp-2 text-[14px] font-semibold leading-snug">{clip.title || 'Untitled'}</div>
           {clip.edit && (

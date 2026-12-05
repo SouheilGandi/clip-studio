@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ZoomIn, ZoomOut, Maximize2 } from 'lucide-react'
 import type { Clip, Segment } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
+import { followPointer } from '@/lib/drag'
 import { Button } from '@/components/ui/button'
 
 type Drag =
@@ -114,12 +115,7 @@ export function Timeline(p: Props) {
       }
       setDrag(null)
     }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-    return () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
+    return followPointer(move, up)
   }, [drag, timeAt, p])
 
   const ticks = useMemo(() => {

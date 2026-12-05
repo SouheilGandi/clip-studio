@@ -171,7 +171,7 @@ class EditorMixin:
                 "layout": layout, "overlays": c.get("overlays") or [], "channel": job.get("channel"),
                 "source_height": (self.framing_size(job) or (0, 0))[1],
                 "captions": chunks, "campaign_id": job.get("campaign_id"), "pad": pad,
-                "mode": render.mode, "show_captions": render.captions, "show_title": render.title,
+                "show_captions": render.captions, "show_title": render.title,
                 "logo": ({"pos": render.logo_pos, "scale": render.logo_scale, "opacity": render.logo_opacity,
                           "x": render.logo_x, "y": render.logo_y}
                          if render.logo else None),

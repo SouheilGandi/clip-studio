@@ -81,16 +81,10 @@ export type Strictness = 'relaxed' | 'normal' | 'strict'
 export interface PlatformRules { mentions: string[]; hashtags: string[]; banned: string[]; notes: string[]; strictness: Strictness }
 export const EMPTY_PLATFORM_RULES: PlatformRules = { mentions: [], hashtags: [], banned: [], notes: [], strictness: 'normal' }
 
-export type Platform = 'tiktok' | 'instagram' | 'youtube' | 'x'
-export const ALL_PLATFORMS: Platform[] = ['tiktok', 'instagram', 'youtube', 'x']
+import { ALL_PLATFORMS, type Platform } from '../../../shared/platforms'
+export { ALL_PLATFORMS, PLATFORM_FORMAT_LABEL, PLATFORM_LABEL, type Platform } from '../../../shared/platforms'
 /** The platforms a campaign's clips go to (every platform when it doesn't say). */
 export const targetsOf = (rules?: CampaignRules | null): Platform[] => (rules?.platforms?.length ? rules.platforms : ALL_PLATFORMS)
-export const PLATFORMS: { id: Platform; label: string }[] = [
-  { id: 'tiktok', label: 'TikTok' },
-  { id: 'instagram', label: 'Instagram Reels' },
-  { id: 'youtube', label: 'YouTube Shorts' },
-  { id: 'x', label: 'X' }
-]
 export interface Account {
   id: number; platform: Platform; name: string; login_url: string; upload_url: string; created_at: number
   /** posts through the platform's official API by itself */

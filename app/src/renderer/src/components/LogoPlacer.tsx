@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Maximize2, X } from 'lucide-react'
 import { Api, Campaign, CampaignRules, LogoPos } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { followPointer } from '@/lib/drag'
 
 // Same numbers as the export (engine.LOGO_MARGIN, 1080x1920 frame, bottom logos 120 px higher)
 const OUT_W = 1080, OUT_H = 1920, MARGIN = 48, BOTTOM_EXTRA = 120
@@ -75,12 +76,7 @@ export function LogoPlacer({ api, campaign, rules, setRules, height, onExpand }:
       setGuides(g)
       setRules({ ...cur, logo_x: Math.round(x * 10000) / 10000, logo_y: Math.round(y * 10000) / 10000 })
     }
-    const up = () => {
-      setGuides(null)
-      window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', up)
+    followPointer(onMove, () => setGuides(null))
   }
 
   const resize = (e: React.PointerEvent) => {
@@ -98,9 +94,7 @@ export function LogoPlacer({ api, campaign, rules, setRules, height, onExpand }:
         ((2 * Math.min(start.cy, 1 - start.cy)) * OUT_H) / (OUT_W * aspect) + 1e-6)
       setRules({ ...cur, logo_scale: Math.max(MIN_SCALE, Math.round(scale * 1000) / 1000), logo_x: start.cx, logo_y: start.cy })
     }
-    const up = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', up) }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', up)
+    followPointer(onMove)
   }
 
   const handle = 'absolute h-3 w-3 rounded-sm border border-white bg-accent shadow'

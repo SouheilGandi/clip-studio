@@ -14,7 +14,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 type View = 'upload' | 'media' | 'posts' | 'settings' | 'problems'
 
-const NAV: { id: View; label: string; icon: typeof UploadCloud; soon?: boolean }[] = [
+const NAV: { id: View; label: string; icon: typeof UploadCloud }[] = [
   { id: 'upload', label: 'Create', icon: UploadCloud },
   { id: 'media', label: 'Campaigns', icon: Clapperboard },
   { id: 'posts', label: 'Posts', icon: Send },

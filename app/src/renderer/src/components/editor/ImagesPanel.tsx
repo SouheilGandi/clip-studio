@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { ImagePlus, Loader2, Trash2 } from 'lucide-react'
 import { Api, Overlay } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { cn, errorText } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/field'
 import { Slider } from '@/components/editor/controls'
@@ -55,7 +55,7 @@ export function ImagesPanel({ api, overlays, onChange, selected, onSelect, clipL
       onChange([...overlays, ...added])
       onSelect(overlays.length + added.length - 1)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -78,7 +78,7 @@ export function ImagesPanel({ api, overlays, onChange, selected, onSelect, clipL
           const { file } = await api.addAssetData(emojiPng(emoji))
           onChange([...overlays, { file, x: 0.5, y: 0.4, w: 0.18, opacity: 1, s: null, e: null }])
           onSelect(overlays.length)
-        } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+        } catch (e) { setErr(errorText(e)) } finally { setBusy(false) }
       }} />
       <div className="flex items-center gap-2">
         <Button size="sm" disabled={busy} onClick={async () => add(await window.desktop.pickFiles('image'))}>
