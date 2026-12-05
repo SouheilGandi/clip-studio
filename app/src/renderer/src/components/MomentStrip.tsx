@@ -53,11 +53,14 @@ function LengthMeter({ parts }: { parts: { s: number; e: number }[] }) {
  * each, remove, or add one from the original video. Changes are applied together (the edit's
  * video is stitched again, a few seconds).
  */
-export function MomentStrip({ draft, saved, duration, busy, adding, onChange, onApply, onReset, onAdd, onSeek }: {
+export function MomentStrip({ draft, saved, duration, busy, adding, onChange, onApply, onReset, onAdd, onSeek, names = {}, ownJob }: {
   draft: ClipEdit; saved: ClipEdit; duration: number; busy: boolean; adding: boolean
   onChange: (d: ClipEdit) => void; onApply: () => void; onReset: () => void; onAdd: () => void
-  /** show this source second in the original video */
-  onSeek?: (t: number) => void
+  /** show this second of the moment's video in the original video panel */
+  onSeek?: (t: number, job?: number) => void
+  /** video titles by project id, for moments from other videos */
+  names?: Record<number, string>
+  ownJob?: number
 }) {
   const parts = draft.parts
   const changed = JSON.stringify({ k: draft.kind, p: parts }) !== JSON.stringify({ k: saved.kind, p: saved.parts })
@@ -71,7 +74,7 @@ export function MomentStrip({ draft, saved, duration, busy, adding, onChange, on
   }
   const nudge = (i: number, key: 's' | 'e', d: number) => {
     const p = parts[i]
-    const v = round(Math.min(duration || 1e9, Math.max(0, p[key] + d)))
+    const v = round(Math.min(p.job != null && p.job !== ownJob ? 1e9 : duration || 1e9, Math.max(0, p[key] + d)))
     if (key === 's' && v < p.e - 0.5) set(i, { s: v })
     if (key === 'e' && v > p.s + 0.5) set(i, { e: v })
   }
@@ -101,8 +104,9 @@ export function MomentStrip({ draft, saved, duration, busy, adding, onChange, on
                   {draft.kind === 'compilation' ? `#${n - i}` : i + 1}
                 </span>
                 <button className="min-w-0 flex-1 truncate text-left text-[12px] tabular-nums cursor-pointer hover:text-accent"
-                  onClick={() => onSeek?.(p.s)} title="Show in the original video">
+                  onClick={() => onSeek?.(p.s, p.job)} title={`Show in the original video${p.job != null && p.job !== ownJob ? ` (${names[p.job] ?? 'another video'})` : ''}`}>
                   {fmtTime(p.s)} – {fmtTime(p.e)} <span className="text-dim">· {(p.e - p.s).toFixed(1)} s</span>
+                  {p.job != null && p.job !== ownJob && <span className="block truncate text-[10px] text-accent">{names[p.job] ?? 'another video'}</span>}
                 </button>
                 <button disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up" className="rounded p-1 text-muted hover:text-ink disabled:opacity-30 cursor-pointer"><ArrowUp size={13} /></button>
                 <button disabled={i === n - 1} onClick={() => move(i, 1)} aria-label="Move down" className="rounded p-1 text-muted hover:text-ink disabled:opacity-30 cursor-pointer"><ArrowDown size={13} /></button>
@@ -125,7 +129,7 @@ export function MomentStrip({ draft, saved, duration, busy, adding, onChange, on
       <div className="flex items-center justify-between">
         <LengthMeter parts={parts} />
         <Button size="sm" variant={adding ? 'secondary' : 'ghost'} disabled={n >= EDIT_LIMITS.maxParts} onClick={onAdd}
-          title="Drag a range on the original video's timeline to add it as a moment"><Plus size={13} /> Add moment</Button>
+          title="Drag a range on the original video's timeline to add it as a moment (any video of this campaign)"><Plus size={13} /> Add moment</Button>
       </div>
       {adding && <p className="text-[11px] text-accent">Drag a range on the timeline below to add it at the end.</p>}
       {changed && (

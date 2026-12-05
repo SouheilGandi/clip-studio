@@ -129,6 +129,14 @@ class NewEdit(BaseModel):
     title: str = ""
 
 
+class DraftEdit(BaseModel):
+    campaign_id: int | None = None
+    theme: str = Field(default="", max_length=300)
+    kind: str = "auto"                     # auto | compilation | story
+    clip_ids: list[int] | None = None      # only from these clips (ticked in the grid)
+    sources: list[str] = Field(default_factory=list)  # new links: processed first, then used
+
+
 class PickMore(BaseModel):
     count: int = 3
 
@@ -419,6 +427,12 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     def make_edit(jid: int, body: NewEdit):
         """A new edit from moments you chose (see edits.py)."""
         return _guard(queue.make_edit, jid, body.parts, body.kind, body.title)
+
+    @app.post("/edits/draft")
+    def draft_edit(body: DraftEdit):
+        """The AI drafts one edit from a campaign's videos (or the ticked clips), in the background.
+        The result comes as an "edit_draft" event on /ws."""
+        return {"id": _guard(queue.draft_edit, body.campaign_id, body.theme, body.kind, body.clip_ids, body.sources)}
 
     # where a clip is cut from: the project's source, or an edit's stitched working video
     def _media(cid: int):

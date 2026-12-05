@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from '@/lib/toast'
 
 export type JobStatus =
   | 'queued' | 'downloading' | 'transcribing' | 'picking' | 'rendering' | 'done' | 'failed' | 'cancelled'
@@ -164,8 +165,9 @@ export const TRANSITIONS: { id: Transition; label: string }[] = [
   { id: 'fade', label: 'Fade' }, { id: 'dip', label: 'Dip to black' }, { id: 'swipe', label: 'Swipe' },
   { id: 'zoom', label: 'Zoom blur' }, { id: 'flash', label: 'Flash' }
 ]
-/** One moment of an edit: source seconds, and the transition INTO it (unused on the first). */
-export interface EditPart { s: number; e: number; tr: Transition }
+/** One moment of an edit: source seconds, the transition INTO it (unused on the first), and the project
+ *  (video) it comes from when that isn't the edit's own. */
+export interface EditPart { s: number; e: number; tr: Transition; job?: number }
 export interface ClipEdit { kind: EditKind; parts: EditPart[]; total?: number }
 export const EDIT_LIMITS = { tr: 0.4, minPart: 1, maxPart: 15, minParts: 2, maxParts: 6, minTotal: 15, maxTotal: 60 }
 /** Length of an edit: the moments back to back, each transition overlapping its neighbours. */
@@ -417,6 +419,9 @@ export class Api {
       }
   makeEdit = (jobId: number, parts: EditPart[], kind: EditKind = 'compilation', title = '') =>
     this.req<Clip>(`/jobs/${jobId}/edits`, { method: 'POST', body: JSON.stringify({ parts, kind, title }) })
+  /** the AI drafts one edit from a campaign's videos (or ticked clips) in the background; "edit_draft" events follow */
+  draftEdit = (body: { campaign_id: number | null; theme?: string; kind?: 'auto' | EditKind; clip_ids?: number[] | null; sources?: string[] }) =>
+    this.req<{ id: string }>('/edits/draft', { method: 'POST', body: JSON.stringify(body) })
   editsAllowed = (jobId: number) => this.req<{ allowed: boolean; rule: string | null }>(`/jobs/${jobId}/edits-allowed`)
   review = (clipId: number, action: 'approve' | 'reject' | 'reset') =>
     this.req(`/clips/${clipId}/${action}`, { method: 'POST' })
@@ -561,6 +566,9 @@ export function useBackend() {
           refreshCampaigns()
         } else if (ev.type === 'posts') {
           setPostsTick((t) => t + 1)
+        } else if (ev.type === 'edit_draft') {
+          if (ev.status === 'failed') toast(ev.message, { tone: 'bad', ms: 12000 })
+          else if (ev.status === 'done') toast(ev.message, { tone: 'good', ms: 8000 })
         } else if (ev.type === 'clips') {
           setClipsTick((t) => t + 1)
           refresh()
