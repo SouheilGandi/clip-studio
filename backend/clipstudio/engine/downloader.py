@@ -17,14 +17,20 @@ def download(url: str, dest_dir: Path, progress: Progress = _noop,
              max_height: int = 2160) -> Path:
     """Download with yt-dlp. `info`, if given, receives {"channel": ...} (used to remember
     each streamer's webcam position). Takes the sharpest version up to `max_height`, since
-    a 9:16 crop of a 1080p video has to be stretched almost 2x."""
+    a 9:16 crop of a 1080p video has to be stretched almost 2x.
+
+    `--print` makes yt-dlp quiet, which hides all progress (and silences ffmpeg), so
+    `--no-quiet --progress` are needed to see any. HLS videos (Kick, Twitch) that yt-dlp
+    hands to ffmpeg print ffmpeg's `time=` instead of a percent; DURATION turns that
+    into progress."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "yt_dlp",
            "-f", "bv*+ba/b", "-S", f"res:{int(max_height)},fps,vcodec:h264,acodec:m4a",
-           "--merge-output-format", "mp4", "--newline", "--no-playlist",
+           "--merge-output-format", "mp4", "--newline", "--no-quiet", "--progress", "--no-playlist",
            "-o", str(dest_dir / "%(title).60s.%(ext)s"),
+           "--print", "before_dl:DURATION=%(duration)s",
            "--print", "after_move:CHANNEL=%(channel,uploader,uploader_id)s",
-           "--print", "after_move:filepath", url]
+           "--print", "after_move:FILE=%(filepath)s", url]
     p = _track(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace", **own_group()))
     try:
@@ -35,7 +41,7 @@ def download(url: str, dest_dir: Path, progress: Progress = _noop,
 
 def _follow_download(p: subprocess.Popen, progress: Progress, cancel: Callable[[], bool],
                      info: Optional[dict]) -> Path:
-    path, tail = None, []
+    path, tail, duration, done = None, [], 0.0, 0.0
     assert p.stdout is not None
     # read the output in a thread, so Cancel works at once even while yt-dlp prints nothing
     # (looking up formats, merging, a stalled connection)
@@ -57,15 +63,39 @@ def _follow_download(p: subprocess.Popen, progress: Progress, cancel: Callable[[
         if line is None:
             break
         line = line.strip()
-        tail = (tail + [line])[-15:]
-        m = re.search(r"\[download\]\s+([\d.]+)%", line)
-        if line.startswith("CHANNEL="):
+        if line and not _NOISE.match(line):
+            tail = (tail + [line])[-15:]
+        if line.startswith("DURATION="):
+            try:
+                duration = float(line[9:])
+            except ValueError:
+                pass
+        elif line.startswith("CHANNEL="):
             if info is not None and line[8:] not in ("", "NA"):
                 info["channel"] = line[8:][:120]
-        elif m:
-            progress(float(m.group(1)) / 100, "downloading")
-        elif line and not line.startswith("[") and Path(line).suffix:
-            path = Path(line)
+        elif line.startswith("FILE="):
+            path = Path(line[5:])
+        elif (frac := _fraction(line, duration)) is not None and frac > done:
+            # HLS size estimates wobble; never let the bar go backwards
+            done = frac
+            progress(done, "downloading")
     if p.wait() != 0 or not path or not path.exists():
         raise RuntimeError("download failed: " + " | ".join(tail[-4:]))
     return path
+
+
+_NOISE = re.compile(r"(\[download\]|\[hls @|size=|frame=)")
+_PERCENT = re.compile(r"\[download\]\s+([\d.]+)%")
+_FFMPEG_TIME = re.compile(r"\btime=(\d+):(\d\d):(\d\d(?:\.\d+)?)")
+
+
+def _fraction(line: str, duration: float) -> Optional[float]:
+    """How far along a yt-dlp (or ffmpeg) progress line says the download is, 0..1."""
+    m = _PERCENT.search(line)
+    if m:
+        return min(1.0, float(m.group(1)) / 100)
+    m = _FFMPEG_TIME.search(line)
+    if m and duration > 0:
+        h, mi, se = m.groups()
+        return min(1.0, (int(h) * 3600 + int(mi) * 60 + float(se)) / duration)
+    return None
