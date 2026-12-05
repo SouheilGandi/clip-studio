@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
 import secrets
@@ -28,6 +29,32 @@ from .settings import Settings, app_home
 from .worker import JobQueue
 
 QUIT_CODE = 75  # the desktop app closes itself when the backend exits with this code
+
+# Who may call the API from a browser engine: the app itself (file:// page = "null"/"file://",
+# the dev server on localhost). Any website open in the user's browser sends its own Origin and
+# is refused, so it can't read files, change settings or delete campaigns. Requests without an
+# Origin (update.ps1, curl, <img>/<video> loads from the app) are allowed.
+LOCAL_ORIGIN = r"^(null|file://.*|https?://(localhost|127\.0\.0\.1)(:\d+)?)$"
+
+
+class LocalOriginOnly:
+    """ASGI middleware refusing HTTP and websocket requests from foreign origins."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            import re
+            origin = dict(scope.get("headers") or []).get(b"origin")
+            if origin is not None and not re.match(LOCAL_ORIGIN, origin.decode("latin-1")):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                await JSONResponse({"detail": "forbidden origin"}, status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
 
 
 def _exit_soon() -> None:
@@ -255,7 +282,8 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     app = FastAPI(title="Clip Studio backend", version=__version__, lifespan=lifespan)
     app.state.db, app.state.settings, app.state.queue, app.state.hub = db, settings, queue, hub
     app.state.publisher = publisher
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(CORSMiddleware, allow_origin_regex=LOCAL_ORIGIN, allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(LocalOriginOnly)
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
@@ -889,19 +917,19 @@ def create_app(home: Path | None = None, start_queue: bool = True) -> FastAPI:
     def youtube_callback(state: str = "", code: str = "", error: str = ""):
         pend = oauth_pending.pop(state, None)
         if error or not pend or not code:
-            return _page("Not connected", f"Google said: {error or 'the sign-in link expired'}. Close this tab and try again from Clip Studio.", False)
+            return _page("Not connected", f"Google said: {html.escape(error or 'the sign-in link expired')}. Close this tab and try again from Clip Studio.", False)
         s = settings.get()
         try:
             auth = social.youtube_exchange(s["youtube_client_id"], s["youtube_client_secret"], code,
                                            pend["verifier"], pend["redirect"])
             ch = social.youtube_channel(auth["access_token"])
         except social.SocialError as e:
-            return _page("Not connected", str(e), False)
+            return _page("Not connected", html.escape(str(e)), False)
         db.set_account_auth(pend["account_id"], auth, ch)
         if ch.get("channel_title"):
             db.rename_account(pend["account_id"], ch["handle"] or ch["channel_title"])
         hub.publish({"type": "posts"})
-        return _page("YouTube connected", f"Clip Studio can now post Shorts to <b>{ch.get('channel_title')}</b>. You can close this tab.", True)
+        return _page("YouTube connected", f"Clip Studio can now post Shorts to <b>{html.escape(str(ch.get('channel_title') or ''))}</b>. You can close this tab.", True)
 
     @app.post("/accounts/{aid}/instagram-token")
     def instagram_token(aid: int, body: InstagramToken):

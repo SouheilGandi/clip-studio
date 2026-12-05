@@ -40,6 +40,12 @@ const SILENCE_GAP = 0.6
 const CUT_MARGIN = 0.12
 export const isFiller = (w: string) => FILLERS.has(w.toLowerCase().replace(/[^\p{L}\p{N}_]/gu, ''))
 
+/** The stretch of source the export renders for a clip: its range plus the lead-in/out pad,
+ * never before the start of the video (as the backend's max(0, start - pad)). */
+export function paddedRange(start: number, end: number, pad: number): [number, number] {
+  return [Math.max(0, start - pad), end + pad]
+}
+
 /** Parts of [start, end] the export cuts out: filler words and/or long pauses.
  * Same rules as styles.cut_ranges in the backend, so the preview skips exactly what the export removes. */
 export function cutRanges(words: { w: string; s: number; e: number }[], start: number, end: number,
@@ -227,8 +233,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const [playing, setPlaying] = useState(false)
   const k = width / OUT_W
   const height = Math.round(width * OUT_H / OUT_W)
-  const s0 = start - look.pad
-  const s1 = end + look.pad
+  const [s0, s1] = paddedRange(start, end, look.pad)
   // sharp canvas: as many pixels as the screen shows (not a fixed 360x640)
   const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1
   const cw = Math.round(width * dpr), ch = Math.round(height * dpr)
@@ -293,7 +298,9 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   // redraw only when the frame or the look changed (it redrew the same paused frame 60x a second)
   const drawn = useRef(-1)
   const dirty = useRef(true)
-  dirty.current = true
+  // only a change of what is drawn (or a resized, hence cleared, canvas) forces a redraw: the
+  // 20-a-second caption updates re-render this component and must not redraw the frame each time
+  useEffect(() => { dirty.current = true }, [layout, framing, pickFace, width])
   const shownT = useRef(-1)
 
   useEffect(() => {
@@ -504,6 +511,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const card = (look.cards ?? []).find((c) => t >= c.t && t < c.t + 1.2)
   const hook = splitHook(title)
   const logo = look.logo && campaignId != null ? look.logo : null
+  const [logoAspect, setLogoAspect] = useState(0) // logo height / width, known once the image loads
 
   // captions on the seam in two-panel layouts, like the export
   const specNow0 = specAt(layout, framing, t)
@@ -568,11 +576,16 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         )}
         {logo && (
           <img src={api.logoUrl(campaignId!, logoVersion)} alt="" className="pointer-events-none absolute"
-            style={logo.x != null && logo.y != null ? {
-              // placed by hand in the campaign: centre on that spot, like the export
-              width: OUT_W * logo.scale * k, opacity: logo.opacity,
-              left: `${logo.x * 100}%`, top: `${logo.y * 100}%`, transform: 'translate(-50%, -50%)'
-            } : {
+            onLoad={(e) => { const im = e.currentTarget; if (im.naturalWidth) setLogoAspect(im.naturalHeight / im.naturalWidth) }}
+            style={logo.x != null && logo.y != null ? (() => {
+              // placed by hand in the campaign: centre on that spot, never past the frame edges (like the export)
+              const lw = OUT_W * logo.scale * k, lh = lw * logoAspect
+              const clampTo = (v: number, hi: number) => Math.max(0, Math.min(hi, v))
+              return {
+                width: lw, opacity: logo.opacity,
+                left: clampTo(logo.x * width - lw / 2, width - lw), top: clampTo(logo.y * height - lh / 2, height - lh)
+              }
+            })() : {
               width: OUT_W * logo.scale * k, opacity: logo.opacity,
               ...(logo.pos.startsWith('t') ? { top: LOGO_MARGIN * k } : { bottom: (LOGO_MARGIN + 120) * k }),
               ...(logo.pos.endsWith('l') ? { left: LOGO_MARGIN * k } : { right: LOGO_MARGIN * k })
@@ -916,12 +929,15 @@ export function LayoutPanel({ api, source, clipId, at, layout, channel, onChange
 }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  // the layout as it is when detection answers (a mode picked meanwhile must not be undone)
+  const latest = useRef(layout)
+  latest.current = layout
 
   async function detect() {
     setBusy(true); setNote(null)
     try {
       const r = await api.detectCam(clipId)
-      if (r.cam) onChange({ ...layout, cam: r.cam, split: r.split })
+      if (r.cam) onChange({ ...latest.current, cam: r.cam, split: r.split })
       setNote({
         saved: 'Using the webcam box you saved for this channel.',
         moved: 'The webcam is somewhere else in this clip, so the box moved there.',

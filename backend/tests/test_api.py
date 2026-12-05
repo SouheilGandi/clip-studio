@@ -97,3 +97,46 @@ def test_cancel_stuck_job_right_away(tmp_path):
         app.state.db.update_job(jid, status="downloading")
         client.post(f"/jobs/{jid}/cancel")
         assert client.get(f"/jobs/{jid}").json()["status"] == "cancelled"
+
+
+def test_retry_keeps_finished_clips_and_their_posts(tmp_path, sample_video, monkeypatch):
+    """Retry / resume after a restart renders only unfinished clips: approved clips, edits and
+    posts are never wiped (they used to be deleted and re-created from picks.json)."""
+    from conftest import FAKE_SEGS
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s:
+                        '[{"start": 0.5, "end": 5, "title": "One"}, {"start": 5.5, "end": 11, "title": "Two"}]')
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"), "picker": "classic",
+                                      "render": {"preset": "ultrafast", "mode": "center"}})
+        jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
+        job = _wait(client, jid)
+        assert job["status"] == "done", job
+        first, second = job["clips"]
+        db = app.state.db
+        db.update_clip(first["id"], status="approved")
+        db.update_clip(second["id"], status="failed")
+        db.update_job(jid, status="failed")
+        client.post(f"/jobs/{jid}/retry")
+        job = _wait(client, jid)
+        assert job["status"] == "done", job
+        ids = [c["id"] for c in job["clips"]]
+        assert ids == [first["id"], second["id"]]
+        assert [c["status"] for c in job["clips"]] == ["approved", "ready"]
+
+
+def test_foreign_websites_cannot_call_the_api(tmp_path):
+    with TestClient(api.create_app(home=tmp_path / "home", start_queue=False)) as client:
+        assert client.get("/health", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert client.post("/app/quit", headers={"Origin": "https://evil.example"}).status_code == 403
+        for ok in ("null", "file://", "http://localhost:5173", "http://127.0.0.1:8765"):
+            assert client.get("/health", headers={"Origin": ok}).status_code == 200, ok
+        assert client.get("/health").status_code == 200  # no Origin: update.ps1, curl
+
+
+def test_youtube_callback_escapes_error_text(tmp_path):
+    with TestClient(api.create_app(home=tmp_path / "home", start_queue=False)) as client:
+        r = client.get("/oauth/youtube/callback", params={"error": "<script>alert(1)</script>"})
+        assert "<script>" not in r.text and "&lt;script&gt;" in r.text

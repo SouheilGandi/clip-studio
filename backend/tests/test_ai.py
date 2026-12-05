@@ -81,7 +81,7 @@ def test_claude_call_is_lean_and_counted(monkeypatch):
         seen.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, _claude_answer(), "")
     monkeypatch.setattr(claude_code, "_lean_ok", True)
-    monkeypatch.setattr(claude_code.subprocess, "run", run)
+    monkeypatch.setattr(claude_code, "_call", lambda cmd, prompt, timeout, cwd: run(cmd))
     monkeypatch.setattr(claude_code, "_find_claude", lambda s: "claude")
     m = usage.Meter()
     claude_code.ClaudeCodeProvider().complete("hi", {"claude_effort": "low", usage.METER_KEY: m})
@@ -104,7 +104,7 @@ def test_old_claude_cli_falls_back_to_plain_call(monkeypatch):
             return subprocess.CompletedProcess(cmd, 1, "", "error: unknown option '--tools'")
         return subprocess.CompletedProcess(cmd, 0, _claude_answer(), "")
     monkeypatch.setattr(claude_code, "_lean_ok", True)
-    monkeypatch.setattr(claude_code.subprocess, "run", run)
+    monkeypatch.setattr(claude_code, "_call", lambda cmd, prompt, timeout, cwd: run(cmd))
     monkeypatch.setattr(claude_code, "_find_claude", lambda s: "claude")
     assert claude_code.ClaudeCodeProvider().complete("hi", {}) == "[]"
     assert len(seen) == 2 and "--tools" not in seen[1] and claude_code._lean_ok is False

@@ -272,7 +272,8 @@ def cut_ranges(words: list[dict], start: float, end: float, silence: bool, fille
             if gap_e - gap_s > SILENCE_GAP:
                 cuts.append((gap_s + lead, gap_e - trail))
             prev_end = max(prev_end, w["e"])
-    cuts = sorted((max(start, a), min(end, b)) for a, b in cuts if b - a >= 0.08)
+    clipped = ((max(start, a), min(end, b)) for a, b in cuts)
+    cuts = sorted((a, b) for a, b in clipped if b - a >= 0.08)  # clamp first, then drop slivers (as the preview)
     merged: list[tuple[float, float]] = []
     for a, b in cuts:
         if merged and a <= merged[-1][1] + 0.05:
@@ -370,6 +371,8 @@ def ass_t(sec: float) -> str:
 
 
 def ass_escape(t: str) -> str:
+    """Text safe inside one ASS event line: no override tags, no line breaks."""
+    t = " ".join(t.splitlines())
     return t.replace("\\", "").replace("{", "(").replace("}", ")")
 
 

@@ -84,24 +84,33 @@ export async function startBackend(): Promise<{ url: string; error?: string }> {
   child.on('error', (e) => (spawnError = e.message))
   child.stdout?.on('data', (d) => appendFileSync(logFile(), d))
   child.stderr?.on('data', (d) => appendFileSync(logFile(), d))
-  child.on('exit', (code) => {
-    child = null
+  const me = child
+  me.on('exit', (code) => {
+    if (child === me) child = null // a restart may already have started a newer backend
     if (code === QUIT_CODE) app.quit() // asked to close via POST /app/quit (used to restart after updates)
   })
   for (let i = 0; i < 60; i++) {
     if (await healthy(cfg.port)) return { url }
-    if (spawnError || !child) break
+    if (spawnError || child !== me) break
     await new Promise((r) => setTimeout(r, 500))
   }
   return { url, error: spawnError || `Backend did not start. See log: ${logFile()}` }
 }
 
-export function stopBackend(): void {
-  if (!child) return
-  if (process.platform === 'win32' && child.pid) {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
-  } else {
-    child.kill()
-  }
+/** Stop the backend we started; resolves once it has exited (so a restart doesn't find the
+ * old one still answering /health and connect to a backend that is about to go away). */
+export async function stopBackend(): Promise<void> {
+  const old = child
+  if (!old) return
   child = null
+  const gone = new Promise<void>((resolve) => {
+    if (old.exitCode != null || old.signalCode != null) resolve()
+    else old.once('exit', () => resolve())
+  })
+  if (process.platform === 'win32' && old.pid) {
+    spawn('taskkill', ['/pid', String(old.pid), '/T', '/F'], { windowsHide: true })
+  } else {
+    old.kill()
+  }
+  await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))])
 }

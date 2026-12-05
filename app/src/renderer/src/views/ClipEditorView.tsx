@@ -15,7 +15,7 @@ import { Timeline } from '@/components/Timeline'
 import { TrimBar } from '@/components/TrimBar'
 import { PlatformsPanel, RuleChecks } from '@/components/Publish'
 import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/MomentStrip'
-import { CaptionsPanel, cutRanges, ImagesPanel, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
+import { CaptionsPanel, cutRanges, ImagesPanel, paddedRange, LayoutPanel, LivePreview, MotionPanel, MotionPreview, pickMusic, rechunk, StylePanel, useFonts, usePresets } from '@/components/ClipEditor'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
 interface Doc {
@@ -94,6 +94,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const [look, setLook] = useState<ClipLook | null>(null)
   const [doc, setDocState] = useState<Doc | null>(null)
   const saved = useRef<Doc | null>(null)
+  const docOwner = useRef<number | null>(null) // the clip `saved` and the doc belong to
   const history = useRef<{ stack: Doc[]; at: number; key: string }>({ stack: [], at: 0, key: '' })
   const [, bump] = useState(0)
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -141,7 +142,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
 
   useEffect(() => {
     let stale = false
-    setClip(null); setLook(null); setDocState(null); saved.current = null
+    setClip(null); setLook(null); setDocState(null); saved.current = null; docOwner.current = null
     history.current = { stack: [], at: 0, key: '' }
     setTitles([]); setSelOverlay(null); setSaving('idle')
     ;(async () => {
@@ -151,7 +152,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
       if (stale) return
       setLook(l)
       const d = docOf(c, l)
-      saved.current = d
+      saved.current = d; docOwner.current = c.id
       setDocState(d)
     })().catch((e) => !stale && toast.error(e))
     return () => { stale = true }
@@ -164,7 +165,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     loadJob(clip.job_id).then(async (c) => {
       if (c && !look && !['pending', 'rendering'].includes(c.status)) { // finished processing while open
         const l = await api.look(c.id)
-        setLook(l); const d = docOf(c, l); saved.current = d; setDocState(d)
+        setLook(l); const d = docOf(c, l); saved.current = d; docOwner.current = c.id; setDocState(d)
       }
     }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -203,22 +204,29 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const inFlight = useRef<Promise<void> | null>(null)
 
   const save = useCallback(async () => {
-    if (inFlight.current) await inFlight.current
+    // Take the doc now, with the clip it belongs to: after waiting for an earlier save the
+    // refs may already hold the next clip (you moved on), and its doc must not be sent here.
+    const id = docOwner.current
     const now = docRef.current
-    const base = saved.current
-    if (!now || !base) return
+    let base = saved.current
+    if (inFlight.current) await inFlight.current
+    if (id == null || !now || !base) return
+    const mine = () => docOwner.current === id
+    if (mine() && saved.current) base = saved.current // the earlier save may have stored part of it
     const patch = patchOf(base, now)
     if (!patch) return
     const run = (async () => {
-      setSaving('saving')
+      if (mine()) setSaving('saving')
       try {
-        const c = await api.editClip(clipId, patch)
+        const c = await api.editClip(id, patch)
+        if (!mine()) return // saved; the editor already shows another clip
         saved.current = now
-        setClip((old) => (old ? { ...old, ...c, checks: old.checks } : c))
+        setClip((old) => (old && old.id === c.id ? { ...old, ...c, checks: old.checks } : old))
         setSaving('saved')
         // a new range brings new automatic caption lines (unless you typed your own)
         if (patch.start != null && !patch.captions && look && !look.edited) {
-          const l = await api.look(clipId)
+          const l = await api.look(id)
+          if (!mine()) return
           setLook(l)
           saved.current = { ...saved.current!, lines: l.captions }
           setDocState((d) => (d ? { ...d, lines: l.captions } : d))
@@ -226,14 +234,14 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
           setLook({ ...look, edited: true })
         }
       } catch (e) {
-        setSaving('error')
+        if (mine()) setSaving('error')
         toast.error(e)
       }
     })()
     inFlight.current = run
     await run
-    inFlight.current = null
-  }, [api, clipId, look])
+    if (inFlight.current === run) inFlight.current = null
+  }, [api, look])
 
   useEffect(() => {
     if (!doc || !saved.current || !patchOf(saved.current, doc)) return
@@ -338,8 +346,9 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
         e.preventDefault(); undo(); return
       }
       if ((e.target as HTMLElement)?.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
-      if (e.key === 'a' && clip?.status === 'ready') review('approve')
-      else if (e.key === 'r' && clip?.status === 'ready') review('reject')
+      const key = e.key.toLowerCase() // Caps Lock on still counts
+      if (key === 'a' && clip?.status === 'ready' && !busy) review('approve')
+      else if (key === 'r' && clip?.status === 'ready' && !busy) review('reject')
       else if (e.key === 'ArrowRight' && e.shiftKey) go(1)
       else if (e.key === 'ArrowLeft' && e.shiftKey) go(-1)
     }
@@ -363,7 +372,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     if (!doc || !look) return
     if (framing && framing.path.length) {
       const a = framing.a, b = framing.a + framing.path.length / framing.fps
-      if (doc.start - look.pad >= a - 0.1 && doc.end + look.pad <= b + 0.1 && framingFor.current.subject === subjectKey) return
+      const [ps, pe] = paddedRange(doc.start, doc.end, look.pad)
+      if (ps >= a - 0.1 && pe <= b + 0.1 && framingFor.current.subject === subjectKey) return
     }
     let stale = false
     const timer = setTimeout(() => {
@@ -378,7 +388,8 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipId, subjectKey, range, !!look])
   // the webcam box found by the analysis counts until one is set by hand (the export uses it too)
-  const viewLayout = doc ? (doc.layout.cam || !framing?.cam ? doc.layout : { ...doc.layout, cam: framing.cam }) : null
+  const viewLayout = useMemo(() => (doc ? (doc.layout.cam || !framing?.cam ? doc.layout : { ...doc.layout, cam: framing.cam }) : null),
+    [doc?.layout, framing?.cam]) // eslint-disable-line react-hooks/exhaustive-deps
   const applyLayout = () => act('apply-layout', async () => {
     await save()
     const r = await api.applyLayout(clipId)
@@ -386,9 +397,10 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   })
 
   const cuts = useMemo(() => (doc && look?.words
-    ? cutRanges(look.words, doc.start - look.pad, doc.end + look.pad, !!doc.style.cut_silence, !!doc.style.cut_fillers)
+    ? cutRanges(look.words, ...paddedRange(doc.start, doc.end, look.pad), !!doc.style.cut_silence, !!doc.style.cut_fillers)
     : []), [doc, look])
   const cutLen = cuts.reduce((n, [a, b]) => n + b - a, 0)
+  const span = doc && look ? (([a, b]) => b - a)(paddedRange(doc.start, doc.end, look.pad)) : 0
 
   // motion & sound: automatic zoom punches for the range on screen (unless set by hand), music files
   const motionMode = doc?.style.motion ?? 'off'
@@ -518,7 +530,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     {(doc.style.cut_silence || doc.style.cut_fillers) && (
                       <p className="text-xs text-muted">
                         {cuts.length
-                          ? <>{cuts.length} cut{cuts.length === 1 ? '' : 's'}: {Math.round((doc.end - doc.start + 2 * look.pad) * 10) / 10}s → <span className="font-medium text-ink">{Math.round((doc.end - doc.start + 2 * look.pad - cutLen) * 10) / 10}s</span>. The preview skips them, the export removes them.</>
+                          ? <>{cuts.length} cut{cuts.length === 1 ? '' : 's'}: {Math.round(span * 10) / 10}s → <span className="font-medium text-ink">{Math.round((span - cutLen) * 10) / 10}s</span>. The preview skips them, the export removes them.</>
                           : 'Nothing to cut in this clip.'}
                       </p>
                     )}
@@ -575,7 +587,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     channel={look.channel} onChange={(l) => change({ layout: l }, 'layout')}
                     framing={framing} framingBusy={framingBusy} pickFace={pickFace} onPickFace={setPickFace}
                     onApplyAll={applyLayout} applying={busy === 'apply-layout'} sourceHeight={look.source_height}
-                    range={[doc.start - look.pad, doc.end + look.pad]} />
+                    range={paddedRange(doc.start, doc.end, look.pad)} />
                 )}
                 {tab === 'images' && (
                   <ImagesPanel api={api} overlays={doc.overlays} onChange={(o) => change({ overlays: o })} selected={selOverlay}
@@ -584,7 +596,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                 {tab === 'motion' && (
                   <MotionPanel api={api} style={doc.style} onChange={changeStyle} punches={punches} auto={doc.layout.punches == null}
                     onPunches={(p) => change({ layout: { ...doc.layout, punches: p } }, 'punches')}
-                    at={previewTime || doc.start} start={doc.start - look.pad}
+                    at={previewTime || doc.start} start={paddedRange(doc.start, doc.end, look.pad)[0]}
                     musicFiles={musicFiles} onMusicFiles={loadMusic} musicFile={musicFile}
                     onApplyAll={applyEverywhere} applying={busy === 'apply'} />
                 )}
