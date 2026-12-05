@@ -46,6 +46,29 @@ def clip_text(segs, start: float, end: float) -> str:
     return " ".join(s["text"].strip() for s in segs if s["e"] > start and s["s"] < end).strip()
 
 
+def text_for(clip: dict, segs) -> str:
+    """What is said in a clip (`segs` = the project's transcript). An edit says what its moments say."""
+    if clip.get("edit"):
+        from .edits import text_of
+        return text_of(segs, clip["edit"].get("parts") or [])
+    return clip_text(segs, clip["start"], clip["end"])
+
+
+EDIT_BANS = re.compile(r"\b(no|not?\s+allowed|never|don'?t|do\s+not|without|avoid|banned?|forbidden|prohibited)\b[^.;\n]{0,40}"
+                       r"\b(compilations?|montages?|mash-?ups?|re-?used\s+clips?|recycled\s+clips?|supercuts?)\b"
+                       r"|\b(compilations?|montages?|mash-?ups?|supercuts?)\b[^.;\n]{0,25}\b(not\s+allowed|banned|forbidden|prohibited)\b",
+                       re.I)
+
+
+def edits_banned(rules: dict | None, rules_text: str = "") -> str | None:
+    """The campaign rule that bans compilations / reused clips, if there is one."""
+    r = normalize_rules(rules) if rules is not None else {"other_rules": [], "banned": [], "picking_guidance": ""}
+    for line in [*r["other_rules"], *r["banned"], r["picking_guidance"], *(rules_text or "").splitlines()]:
+        if line and EDIT_BANS.search(str(line)):
+            return str(line).strip()[:160]
+    return None
+
+
 ALT_KEYS = ("tiktok", "instagram", "youtube_title", "x")
 
 
@@ -99,7 +122,7 @@ def post_prompt(clips: list[dict], segs, rules: dict, language: str | None,
     lang = {"en": "English", "fr": "French", "ar": "Arabic", "es": "Spanish"}.get(
         (r["language"] or language or "").lower(), "the same language as the clip")
     body = "\n\n".join(f"[id {c['id']}] hook title: {c.get('title') or '-'}\n"
-                       f"{clip_text(segs, c['start'], c['end'])[:1500]}" for c in clips)
+                       f"{text_for(c, segs)[:1500]}" for c in clips)
     return POST_PROMPT.format(language=lang, rules=rules_txt, clips=body)
 
 
@@ -176,7 +199,7 @@ def titles_prompt(clip: dict, segs, rules: dict, language: str | None) -> str:
     return TITLES_PROMPT.format(language=_lang(rules, language), emojis=emojis,
                                 rules=("Campaign rules: " + " | ".join(lines)) if lines else "",
                                 current=clip.get("title") or "-",
-                                text=clip_text(segs, clip["start"], clip["end"])[:2000] or "(no speech)")
+                                text=text_for(clip, segs)[:2000] or "(no speech)")
 
 
 def parse_titles(raw: str) -> list[str]:
@@ -239,7 +262,7 @@ def parse_clean(raw: str, lines: list[dict]) -> list[dict]:
 
 
 def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOptions, has_logo: bool,
-               key_names: list[str] | None = None) -> list[dict]:
+               key_names: list[str] | None = None, rules_text: str = "") -> list[dict]:
     """[{rule, ok, detail, platform?}] for one clip against its campaign rules. Empty without a
     campaign. Checks of one platform's post text carry its name in "platform"."""
     if rules is None:
@@ -262,10 +285,14 @@ def rule_check(clip: dict, segs, rules: dict | None, render: engine.RenderOption
         out.append({"rule": "Hook title", "ok": shown == r["hook_title"],
                     "detail": "required" if r["hook_title"] else "not allowed"})
     if r["banned"]:
-        text = (clip_text(segs, clip["start"], clip["end"]) + " " + (clip.get("title") or "")).lower()
+        text = (text_for(clip, segs) + " " + (clip.get("title") or "")).lower()
         hits = [b for b in r["banned"] if len(b) > 2 and b.lower() in text]
         out.append({"rule": "Banned words", "ok": not hits,
                     "detail": ("mentions " + ", ".join(hits)) if hits else "none found in the speech"})
+    if clip.get("edit"):
+        ban = edits_banned(r, rules_text)
+        out.append({"rule": "Edits allowed", "ok": ban is None,
+                    "detail": f'the rules say: "{ban}"' if ban else "no rule against compilations"})
     if r["watermark_text"]:
         out.append({"rule": "Watermark", "ok": bool(render.watermark), "detail": f'"{r["watermark_text"]}" on the clip'})
     out += platform_checks(clip, r, key_names)
@@ -395,6 +422,7 @@ def cleanup_sources(jobs: list[dict], days: float, now: float | None = None,
         srcs = list(wd.glob("source.*")) if wd.is_dir() else []
         if not srcs:
             continue
+        srcs += list(wd.glob("edits/*/source.mp4"))  # edits' working videos (made again from the source)
         for s in srcs:
             s.unlink(missing_ok=True)
         log(f"freed source video of project {j['id']}")
