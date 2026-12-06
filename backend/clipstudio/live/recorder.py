@@ -111,7 +111,9 @@ class Recorder:
     def _ffmpeg(self, info: StreamInfo) -> subprocess.Popen:
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         if info.url.startswith("http"):
-            cmd += ["-rw_timeout", "20000000", "-reconnect", "1", "-reconnect_streamed", "1",
+            # not -reconnect_streamed: with newer ffmpeg (9.x) it retries forever at the end of every
+            # HLS piece of a live and saves nothing (seen on real Kick and Twitch lives)
+            cmd += ["-rw_timeout", "20000000", "-reconnect", "1", "-reconnect_on_network_error", "1",
                     "-reconnect_delay_max", "10"]
             if info.headers:
                 cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in info.headers.items())]
