@@ -99,10 +99,10 @@ MIGRATIONS = [
 ]
 
 # Every status the app uses, in one place.
-JOB_STATUSES = ("queued", "downloading", "transcribing", "picking", "rendering", "done", "failed", "cancelled")
+JOB_STATUSES = ("queued", "waiting", "live", "downloading", "transcribing", "picking", "rendering", "done", "failed", "cancelled")
 CLIP_STATUSES = ("pending", "rendering", "ready", "approved", "rejected", "failed")
 POST_STATUSES = ("scheduled", "posting", "posted", "failed", "skipped")  # posting/failed: API posts only
-ACTIVE = ("downloading", "transcribing", "picking", "rendering")
+ACTIVE = ("waiting", "live", "downloading", "transcribing", "picking", "rendering")  # waiting/live: worker/live.py
 # clip statuses that still need a render when a job runs (again)
 UNFINISHED_CLIP = ("pending", "rendering", "failed")
 # clip statuses that have (or are getting) a video, so a style/layout change means rebuilding it

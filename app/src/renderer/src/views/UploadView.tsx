@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import {
   ChevronDown, ChevronRight, Film, FolderOpen, Link2, ListPlus, Loader2, Plus, RotateCcw, SlidersHorizontal, Square, Trash2
 } from 'lucide-react'
-import { ACTIVE, Api, byScore, Campaign, Clip, Job, JobStatus } from '@/lib/api'
+import { ACTIVE, Api, byScore, Campaign, Clip, Job, JobStatus, liveOf } from '@/lib/api'
+import { LiveBadge, LiveLine } from '@/components/LiveStatus'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +14,8 @@ import { Progress } from '@/components/ui/progress'
 
 const STATUS: Record<JobStatus, { label: string; tone: 'neutral' | 'accent' | 'good' | 'warn' | 'bad' }> = {
   queued: { label: 'Queued', tone: 'neutral' },
+  waiting: { label: 'Waiting for live', tone: 'neutral' },
+  live: { label: 'Live', tone: 'bad' },
   downloading: { label: 'Downloading', tone: 'accent' },
   transcribing: { label: 'Transcribing', tone: 'accent' },
   picking: { label: 'AI picking', tone: 'accent' },
@@ -102,7 +105,7 @@ function AddVideos({ api, campaigns, defaults }: { api: Api; campaigns: Campaign
   return (
     <section className="flex flex-col items-center pb-4 pt-12">
       <h1 className="text-center text-5xl font-bold leading-none tracking-[-0.035em]">Drop a video. Get the moments.</h1>
-      <p className="mt-4 text-center text-base text-muted">YouTube, Twitch, Kick, TikTok, X, any link, or video files from your computer.</p>
+      <p className="mt-4 text-center text-base text-muted">YouTube, Twitch, Kick, TikTok, X, any link, or video files from your computer. Paste a Twitch or Kick channel (kick.com/name) to clip a live while it streams.</p>
 
       {/* the box: paste links, drop files, go */}
       <div className={cn('mt-9 w-full max-w-3xl rounded-[32px] border bg-panel p-2.5 transition-colors',
@@ -263,7 +266,7 @@ function JobRow({ api, job, tick, campaign }: { api: Api; job: Job; tick: number
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate text-[15px] font-semibold" title={job.source}>{niceName(job)}</span>
-            <Badge tone={st.tone}>{st.label}</Badge>
+            {liveOf(job) && active ? <LiveBadge job={job} /> : <Badge tone={st.tone}>{st.label}</Badge>}
             {campaign && <Badge tone="accent" className="normal-case">{campaign.name}</Badge>}
           </div>
           <div className="mt-1 flex items-center gap-2 text-xs text-muted">
@@ -272,7 +275,8 @@ function JobRow({ api, job, tick, campaign }: { api: Api; job: Job; tick: number
             {job.duration ? <span>· {fmtTime(job.duration)}</span> : null}
             {counts && counts.total > 0 && <span>· {counts.ready + counts.approved}/{counts.total} clips</span>}
           </div>
-          {active && (
+          {liveOf(job) && active && <div className="mt-2"><LiveLine api={api} job={job} /></div>}
+          {active && !liveOf(job) && (
             <div className="mt-3">
               <div className="mb-1.5 flex gap-1">
                 {STEPS.map((s, i) => (

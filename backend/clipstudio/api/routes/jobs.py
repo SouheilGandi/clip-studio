@@ -56,6 +56,15 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         queue.cancel(jid)
         return {"ok": True}
 
+    @app.post("/jobs/{jid}/live/stop")
+    def stop_live(jid: int):
+        """Stop recording a live and finish: the last part is still clipped."""
+        try:
+            queue.stop_live(jid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
     @app.post("/jobs/{jid}/retry")
     def retry_job(jid: int):
         queue.retry(jid)
