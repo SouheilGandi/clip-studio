@@ -180,3 +180,54 @@ def test_picker_span_scans_only_that_part(monkeypatch):
     with pytest.raises(picker.PickError):
         picker.pick(segs, 3600, {}, 3, 10, 60, [], "", None, "", ask=ask, span=(3000, 3600))
     assert len(set(seen)) == 1 and "line 3000" in seen[0] and "line 100\n" not in seen[0]
+
+
+def test_recorder_over_http_hls(tmp_path):
+    """Real streams come over HTTP as HLS (with the reconnect options). On the laptop's ffmpeg 9.1,
+    -reconnect_streamed made it retry forever at the end of every HLS piece of a real live and save
+    nothing; older ffmpeg doesn't show that, but this keeps the HTTP path covered."""
+    import http.server
+    import threading
+    hls = tmp_path / "hls"
+    hls.mkdir()
+    vid = _video(tmp_path / "v.mp4", 6)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(vid), "-c", "copy", "-f", "hls",
+                    "-hls_time", "2", "-hls_list_size", "0", str(hls / "index.m3u8")], check=True)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(hls))
+    handler.log_message = lambda *a: None
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        info = stream.StreamInfo(f"http://127.0.0.1:{srv.server_port}/index.m3u8", {"User-Agent": "test"}, "t", "c", 360)
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        rec = Recorder(wd, lambda: None, first=info, segment_s=2, end_checks=1, check_wait_s=0.1).start()
+        assert rec.ended.wait(40), "ffmpeg never finished the stream"
+        rec.join()
+        assert 5 <= rec.recorded <= 7, rec.recorded
+    finally:
+        srv.shutdown()
+
+
+def test_recorder_never_uses_reconnect_streamed(tmp_path):
+    info = stream.StreamInfo("https://x/live.m3u8", {}, "t", "c", 1080)
+    rec = Recorder(tmp_path, lambda: None)
+    import clipstudio.live.recorder as r
+    seen = {}
+    real = r.subprocess.Popen
+    r.subprocess.Popen = lambda cmd, **k: seen.setdefault("cmd", cmd) and (_ for _ in ()).throw(OSError("stop"))
+    try:
+        with pytest.raises(OSError):
+            rec._ffmpeg(info)
+    finally:
+        r.subprocess.Popen = real
+    assert "-reconnect_streamed" not in seen["cmd"] and "-reconnect_on_network_error" in seen["cmd"]
+
+
+def test_kick_pusher_key_found_or_fallback(monkeypatch):
+    answer = {"data": {"providers": [{"name": "pusher", "credentials": {"app_key": "abcdef0123456789abcd", "cluster": "us3"}}]}}
+    assert stream._find_pusher(answer) == ("abcdef0123456789abcd", "us3")
+    assert stream._find_pusher({"nothing": 1}) is None
+    import yt_dlp
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "urlopen", lambda self, req: (_ for _ in ()).throw(OSError("offline")))
+    assert stream.kick_pusher() == stream.KICK_PUSHER_FALLBACK

@@ -3,7 +3,8 @@
 Only the time of each message is kept (never names or text). Best effort: if chat can't be
 reached the live is still clipped, just without this signal.
 - Twitch: the public IRC chat, read anonymously (no account).
-- Kick: the public Pusher websocket the Kick website itself uses, channel chatrooms.<id>.v2.
+- Kick: the public Pusher websocket the Kick website itself uses, channel chatrooms.<id>.v2. Kick
+  rotates the app key, so it is asked for again on each (re)connect (stream.kick_pusher).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import threading
 import time
 from typing import Optional
 
-KICK_PUSHER = "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false"
+KICK_PUSHER = "wss://ws-{cluster}.pusher.com/app/{key}?protocol=7&client=js&version=8.4.0&flash=false"
 TWITCH_IRC = ("irc.chat.twitch.tv", 6697)
 
 
@@ -92,7 +93,10 @@ class Chat:
 
     def _kick(self) -> None:
         from websockets.sync.client import connect
-        with connect(KICK_PUSHER, open_timeout=30, close_timeout=5) as ws:
+
+        from .stream import kick_pusher
+        key, cluster = kick_pusher()
+        with connect(KICK_PUSHER.format(key=key, cluster=cluster), open_timeout=30, close_timeout=5) as ws:
             ws.send(json.dumps({"event": "pusher:subscribe",
                                 "data": {"auth": "", "channel": f"chatrooms.{self.chatroom}.v2"}}))
             last = time.time()
@@ -109,6 +113,8 @@ class Chat:
                     ev = json.loads(raw).get("event", "")
                 except (ValueError, AttributeError):
                     continue
+                if ev == "pusher:error":
+                    return  # e.g. 4001 key retired: reconnect with a freshly asked key
                 if ev == "pusher:ping":
                     ws.send(json.dumps({"event": "pusher:pong", "data": {}}))
                 elif ev == "pusher_internal:subscription_succeeded":
