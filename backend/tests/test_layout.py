@@ -187,10 +187,10 @@ def test_upscale_before_after_preview(tmp_path, sample_video, monkeypatch):
                                                  "captions": False, "title": False}})
         jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
         clip = _wait_clips(client, jid)[0]
-        monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: None)
+        monkeypatch.setattr(engine.upscale, "upscaler_exe", lambda folder, download_ok=True: None)
         r = client.post(f"/clips/{clip['id']}/upscale-preview", json={"t": 2.0, "win": [0.3, 0, 0.3, 1]})
         assert r.status_code == 409 and "Real-ESRGAN" in r.json()["detail"]
-        monkeypatch.setattr(engine, "upscaler_exe", lambda folder, download_ok=True: fake)
+        monkeypatch.setattr(engine.upscale, "upscaler_exe", lambda folder, download_ok=True: fake)
         r = client.post(f"/clips/{clip['id']}/upscale-preview", json={"t": 2.0, "win": [0.3, 0, 0.3, 1]})
         assert r.status_code == 200, r.text
         sizes = {}

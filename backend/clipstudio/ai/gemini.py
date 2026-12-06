@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 
 from .base import Provider, ProviderError
+from .usage import record_gemini
 
 DEFAULT_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash",
                   "gemini-2.5-flash", "gemini-flash-lite-latest"]
@@ -23,7 +24,7 @@ class GeminiProvider(Provider):
             return False, "no Gemini API key in settings"
         return True, "Gemini key set"
 
-    def _call(self, model: str, prompt: str, key: str, timeout: int) -> str:
+    def _call(self, model: str, prompt: str, key: str, timeout: int, settings: dict | None = None) -> str:
         body = json.dumps({
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
@@ -32,6 +33,7 @@ class GeminiProvider(Provider):
                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode())
+        record_gemini(settings or {}, model, data)  # counted in the job's AI usage like Claude calls
         try:
             return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
         except (KeyError, IndexError):
@@ -49,7 +51,7 @@ class GeminiProvider(Provider):
                 time.sleep(BUSY_WAIT_S * attempt)
             any_busy = False
             for model in models:
-                text, err, busy = self._try(model, prompt, key, timeout)
+                text, err, busy = self._try(model, prompt, key, timeout, settings)
                 if text:
                     return text
                 errors.append(err)
@@ -58,10 +60,10 @@ class GeminiProvider(Provider):
                 break
         raise ProviderError("Gemini failed on every model: " + "; ".join(errors[-len(models):]))
 
-    def _try(self, model, prompt, key, timeout):
+    def _try(self, model, prompt, key, timeout, settings=None):
         """Returns (text, error, was_busy)."""
         try:
-            text = self._call(model, prompt, key, timeout)
+            text = self._call(model, prompt, key, timeout, settings)
             if text.strip():
                 return text, "", False
             return "", f"{model}: empty answer", False

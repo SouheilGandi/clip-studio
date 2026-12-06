@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Clapperboard, OctagonAlert, Loader2, RefreshCw, Send, Settings as SettingsIcon, Sparkles, UploadCloud } from 'lucide-react'
-import { Post, ProviderStatus, Settings, useBackend } from '@/lib/api'
+import { Post, ProviderStatus, Settings } from '@/lib/api'
+import { useBackend } from '@/lib/useBackend'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/lib/toast'
@@ -13,7 +14,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 type View = 'upload' | 'media' | 'posts' | 'settings' | 'problems'
 
-const NAV: { id: View; label: string; icon: typeof UploadCloud; soon?: boolean }[] = [
+const NAV: { id: View; label: string; icon: typeof UploadCloud }[] = [
   { id: 'upload', label: 'Create', icon: UploadCloud },
   { id: 'media', label: 'Campaigns', icon: Clapperboard },
   { id: 'posts', label: 'Posts', icon: Send },
@@ -29,7 +30,7 @@ export default function App() {
   const [scheduled, setScheduled] = useState<Post[]>([])
   const [, setClock] = useState(0)
 
-  useEffect(() => { window.desktop.onNav((v) => setView(v as View)) }, [])
+  useEffect(() => window.desktop.onNav((v) => setView(v as View)), [])
   useEffect(() => {
     if (api) api.posts({ status: 'scheduled' }).then(setScheduled).catch(() => {})
   }, [api, postsTick])

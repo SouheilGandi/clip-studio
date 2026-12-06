@@ -124,3 +124,14 @@ def test_saved_opus_ranking_moves_to_sonnet_once(tmp_path):
     assert Settings(p).get()["claude_final_model"] == "sonnet"
     p.write_text(_j.dumps({"claude_final_model": "opus", "lean_ai_v1": True}), encoding="utf-8")
     assert Settings(p).get()["claude_final_model"] == "opus"  # chosen again later: respected
+
+
+def test_gemini_calls_count_in_ai_usage():
+    from clipstudio.ai import usage
+    m = usage.Meter()
+    usage.record_gemini({usage.METER_KEY: m}, "gemini-flash-latest",
+                        {"usageMetadata": {"promptTokenCount": 120, "cachedContentTokenCount": 20,
+                                           "candidatesTokenCount": 30, "thoughtsTokenCount": 5}})
+    d = m.as_dict()
+    assert d["calls"] == 1 and d["input"] == 100 and d["cache_read"] == 20 and d["output"] == 35
+    assert d["models"] == {"gemini-flash-latest": 1} and d["cost"] == 0

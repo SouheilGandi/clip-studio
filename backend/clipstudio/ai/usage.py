@@ -34,6 +34,17 @@ class Meter:
             for model in (data.get("modelUsage") or {}):
                 self.models[model] = self.models.get(model, 0) + 1
 
+    def add_gemini(self, model: str, data: dict) -> None:
+        """Add the numbers of one Gemini generateContent answer (free key: no cost)."""
+        u = data.get("usageMetadata") or {}
+        cached = int(u.get("cachedContentTokenCount") or 0)
+        with self._lock:
+            self.calls += 1
+            self.input += max(0, int(u.get("promptTokenCount") or 0) - cached)
+            self.cache_read += cached
+            self.output += int(u.get("candidatesTokenCount") or 0) + int(u.get("thoughtsTokenCount") or 0)
+            self.models[model] = self.models.get(model, 0) + 1
+
     @property
     def tokens(self) -> int:
         return self.input + self.cache_write + self.cache_read + self.output
@@ -49,6 +60,12 @@ def record_claude(settings: dict, data: dict) -> None:
     m = settings.get(METER_KEY)
     if isinstance(m, Meter):
         m.add_claude(data)
+
+
+def record_gemini(settings: dict, model: str, data: dict) -> None:
+    m = settings.get(METER_KEY)
+    if isinstance(m, Meter):
+        m.add_gemini(model, data)
 
 
 def short(u: dict | None) -> str:

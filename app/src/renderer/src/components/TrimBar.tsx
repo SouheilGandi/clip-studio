@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import { fmtTime } from '@/lib/utils'
+import { followPointer } from '@/lib/drag'
 
 const ROOM = 15 // seconds of extra room shown on each side of the clip
 
@@ -51,14 +52,10 @@ export function TrimBar({ start, end, duration, segments, onChange }: {
         onChange(...clamp(s0 + d, e0 + d))
       }
     }
-    const up = () => {
+    followPointer(move, () => {
       win.current = null
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
       redraw((n) => n + 1) // re-centre the window on the new range
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    })
   }
 
   const nudge = (k: 'start' | 'end', d: number) => {

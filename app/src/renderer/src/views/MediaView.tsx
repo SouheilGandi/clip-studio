@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, ChevronRight, Clapperboard, Film, FolderOpen, Inbox, Layers, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
+import { ArrowLeft, Clapperboard, Film, FolderOpen, Inbox, Layers, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
 import { ACTIVE, Api, Campaign, Clip, Job } from '@/lib/api'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
