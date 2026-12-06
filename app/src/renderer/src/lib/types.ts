@@ -1,6 +1,6 @@
 /** Shapes of what the backend sends and accepts, and the constants that go with them. */
 export type JobStatus =
-  | 'queued' | 'downloading' | 'transcribing' | 'picking' | 'rendering' | 'done' | 'failed' | 'cancelled'
+  | 'queued' | 'waiting' | 'live' | 'downloading' | 'transcribing' | 'picking' | 'rendering' | 'done' | 'failed' | 'cancelled'
 
 export interface RenderOptions {
   mode: LayoutMode
@@ -324,6 +324,12 @@ export interface Settings {
   min_len: number
   max_len: number
   parallel_jobs: number
+  live_chunk_min: number
+  live_clips_per_chunk: number
+  live_min_score: number
+  live_max_hours: number
+  live_check_min: number
+  live_max_height: number
   export_dir: string
   cleanup_days: number
   post_slots: string[]
@@ -334,7 +340,21 @@ export interface Settings {
 
 export interface ProviderStatus { name: string; available: boolean; detail: string }
 
-export const ACTIVE: JobStatus[] = ['downloading', 'transcribing', 'picking', 'rendering']
+export const ACTIVE: JobStatus[] = ['waiting', 'live', 'downloading', 'transcribing', 'picking', 'rendering']
+
+/** A live stream project (pasted channel link): what the backend reports while it records. */
+export interface LiveInfo {
+  platform: 'twitch' | 'kick'
+  channel: string
+  state?: 'waiting' | 'recording' | 'ended'
+  recorded?: number       // seconds recorded so far
+  next_in?: number        // seconds until the next part is clipped
+  chunks?: number         // parts clipped so far
+  chat?: boolean          // live chat is being read
+  drops?: number          // times recording picked up again after a drop
+}
+
+export const liveOf = (job: Job): LiveInfo | null => (job.options?.live as LiveInfo | undefined) ?? null
 
 /** Something that went wrong: a caught error (with traceback) or a failed video, clip or post. */
 export interface Problem {

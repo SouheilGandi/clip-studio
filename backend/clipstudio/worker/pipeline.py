@@ -182,6 +182,8 @@ class PipelineMixin:
         s = self.settings.get()
         job = self.db.job(jid)
         assert job is not None
+        if (job.get("options") or {}).get("live"):
+            return self._run_live(jid)  # type: ignore[attr-defined]  (worker/live.py)
         opts, _render_opts, guidance = self._options(job)
         cancel = lambda: self._cancelled(jid)  # noqa: E731
         work_root = Path(s["work_dir"])

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, Clapperboard, Film, FolderOpen, Inbox, Layers, Loader2, Megaphone, Plus, Settings2, Trash2 } from 'lucide-react'
-import { ACTIVE, Api, Campaign, Clip, Job } from '@/lib/api'
+import { ACTIVE, Api, Campaign, Clip, Job, liveOf } from '@/lib/api'
+import { LiveBadge, LiveLine } from '@/components/LiveStatus'
 import { cn, fmtTime } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -113,8 +114,8 @@ function NewCampaignCard({ onCreate }: { onCreate: (name: string) => Promise<voi
   )
 }
 
-function ProjectRow({ job, campaigns, onOpen, onMove }: {
-  job: Job; campaigns: Campaign[]; onOpen: () => void; onMove: (cid: number | null) => void
+function ProjectRow({ api, job, campaigns, onOpen, onMove }: {
+  api: Api; job: Job; campaigns: Campaign[]; onOpen: () => void; onMove: (cid: number | null) => void
 }) {
   const c = job.clip_counts
   const busy = ACTIVE.includes(job.status) || job.status === 'queued'
@@ -126,10 +127,11 @@ function ProjectRow({ job, campaigns, onOpen, onMove }: {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="truncate text-sm font-medium">{job.title || job.source}</span>
+              <LiveBadge job={job} />
               <ScorePill score={job.best_score} />
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted">
-              {busy && <><Loader2 size={11} className="animate-spin text-accent" /><span className="text-accent">{job.message || job.status}</span></>}
+              {busy && !liveOf(job) && <><Loader2 size={11} className="animate-spin text-accent" /><span className="text-accent">{job.message || job.status}</span></>}
               {job.status === 'failed' && <Badge tone="bad">failed</Badge>}
               {job.duration ? <span>{fmtTime(job.duration)}</span> : null}
               {c && <span>· {c.total} clips</span>}
@@ -146,6 +148,7 @@ function ProjectRow({ job, campaigns, onOpen, onMove }: {
         </Select>
         {job.workdir && <Button size="sm" variant="ghost" title="Open folder" onClick={() => window.desktop.openPath(job.workdir!)}><FolderOpen size={14} /></Button>}
       </div>
+      {busy && liveOf(job) && <div className="-mt-1.5 pb-3 pl-[76px] pr-5"><LiveLine api={api} job={job} /></div>}
     </Card>
   )
 }
@@ -247,7 +250,7 @@ export function MediaView({ api, jobs, campaigns, tick }: { api: Api; jobs: Job[
         ) : projects.length ? (
           <div className="space-y-2">
             {projects.map((j) => (
-              <ProjectRow key={j.id} job={j} campaigns={campaigns}
+              <ProjectRow key={j.id} api={api} job={j} campaigns={campaigns}
                 onOpen={() => { setVideo(j.id); setTab('clips') }}
                 onMove={(cid) => api.moveJob(j.id, cid).then(() => toast('Video moved')).catch(toast.error)} />
             ))}
