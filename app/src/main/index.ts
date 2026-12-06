@@ -4,6 +4,7 @@ import { join } from 'path'
 import { loadConfig, saveConfig, startBackend, stopBackend, logFile, AppConfig } from './backend'
 import { initPoster, openPoster } from './poster'
 import { ICON_PNG } from './icon'
+import { PLATFORM_LABEL, type Platform } from '../shared/platforms'
 
 let win: BrowserWindow | null = null
 let backend: Promise<{ url: string; error?: string }> | null = null
@@ -87,7 +88,7 @@ const notified = new Set<number>()
 let dueCount = 0
 
 interface DuePost { id: number; platform: string; account_name: string | null; clip_title: string | null }
-const PLATFORM: Record<string, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }
+const platformName = (p: string) => PLATFORM_LABEL[p as Platform] ?? p
 
 async function checkDue(): Promise<void> {
   let due: DuePost[] = []
@@ -100,11 +101,13 @@ async function checkDue(): Promise<void> {
   }
   dueCount = due.length
   updateTray()
+  // a post that is no longer due (posted, or moved to later) may remind again when it is due again
+  for (const id of notified) if (!due.some((d) => d.id === id)) notified.delete(id)
   for (const p of due) {
     if (notified.has(p.id) || !Notification.isSupported()) continue
     notified.add(p.id)
     const n = new Notification({
-      title: `Time to post on ${PLATFORM[p.platform] ?? p.platform}`,
+      title: `Time to post on ${platformName(p.platform)}`,
       body: `${p.clip_title || 'A clip'} → ${p.account_name ?? ''}. Click to open it ready to post.`,
       icon: icon()
     })
@@ -129,7 +132,7 @@ async function checkUpdates(): Promise<void> {
   for (const p of done) {
     updatesSince = Math.max(updatesSince, p.updated_at)
     if (!Notification.isSupported()) continue
-    const where = PLATFORM[p.platform] ?? p.platform
+    const where = platformName(p.platform)
     const n = new Notification(p.status === 'posted'
       ? { title: `Posted on ${where}`, body: `${p.clip_title || 'Clip'} → ${p.account_name ?? ''}${p.url ? '. Click to open it.' : ''}`, icon: icon() }
       : { title: `${where} post failed`, body: `${p.clip_title || 'Clip'}: ${p.error ?? 'unknown error'}. Open Posts to retry.`, icon: icon() })

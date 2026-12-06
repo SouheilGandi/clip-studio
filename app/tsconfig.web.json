@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"], "strict": true, "skipLibCheck": true, "composite": true,
     "baseUrl": ".", "paths": { "@/*": ["src/renderer/src/*"] }
   },
-  "include": ["src/renderer/src/**/*", "src/preload/*.d.ts"]
+  "include": ["src/shared/**/*", "src/renderer/src/**/*", "src/preload/*.d.ts"]
 }

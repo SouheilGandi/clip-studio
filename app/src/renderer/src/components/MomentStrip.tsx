@@ -19,9 +19,12 @@ export function editProblem(parts: { s: number; e: number }[]): string | null {
 }
 
 /** A moment dragged on the source timeline, kept within the limits. */
-export function newPart(s: number, e: number, duration: number): EditPart {
-  const a = Math.max(0, s)
-  return { s: round(a), e: round(Math.min(duration || e, e, a + EDIT_LIMITS.maxPart)), tr: 'fade' }
+/** A moment from a drag on the timeline: at least minPart long (a short drag is stretched), at most maxPart. */
+export function newPart(s: number, e: number, duration: number, tr: Transition = 'fade'): EditPart {
+  const end = duration || Infinity
+  const a = Math.max(0, Math.min(s, end - EDIT_LIMITS.minPart))
+  const b = Math.min(end, Math.max(e, a + EDIT_LIMITS.minPart), a + EDIT_LIMITS.maxPart)
+  return { s: round(a), e: round(b), tr }
 }
 
 export function KindToggle({ kind, onChange }: { kind: EditKind; onChange: (k: EditKind) => void }) {

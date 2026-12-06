@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, CheckCircle2, Copy, Film, Lightbulb, Loader2, PackageCheck, ShieldAlert, Sparkles, Users, X } from 'lucide-react'
-import { ALL_PLATFORMS, Api, Campaign, Clip, Job, Platform, PostTexts, RuleCheck, targetsOf } from '@/lib/api'
-import { ClipPosts, PLATFORM_DOT, PLATFORM_LABEL } from '@/components/Posting'
-import { cn } from '@/lib/utils'
+import { ALL_PLATFORMS, Api, Campaign, Clip, Job, Platform, PLATFORM_LABEL, PostTexts, RuleCheck, targetsOf } from '@/lib/api'
+import { ClipPosts, PLATFORM_DOT } from '@/components/Posting'
+import { cn, errorText } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Textarea } from '@/components/ui/field'
@@ -151,7 +151,7 @@ export function PlatformsPanel({ api, clip, job, tick }: { api: Api; clip: Clip;
 
   async function run(kind: 'write' | 'save', fn: () => Promise<unknown>) {
     setErr(null); setBusy(kind)
-    try { await fn() } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(null) }
+    try { await fn() } catch (e) { setErr(errorText(e)) } finally { setBusy(null) }
   }
 
   const strict = (p: Platform) => rules?.platform_rules?.[p]?.strictness === 'strict'

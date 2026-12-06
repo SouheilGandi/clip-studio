@@ -20,7 +20,7 @@ declare global {
       openLogin: (account: { id: number; platform: string; name: string; login_url: string; upload_url: string }) => Promise<void>
       getAutostart: () => Promise<boolean>
       setAutostart: (on: boolean) => Promise<boolean>
-      onNav: (cb: (view: string) => void) => void
+      onNav: (cb: (view: string) => void) => () => void
     }
   }
 }

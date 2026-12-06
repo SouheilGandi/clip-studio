@@ -175,7 +175,7 @@ Every stage degrades instead of failing: no signals means transcript only; a fai
 
 ## Rendering pipeline
 
-The media engine ([`engine.py`](backend/clipstudio/engine.py), [`reframe.py`](backend/clipstudio/reframe.py), [`styles.py`](backend/clipstudio/styles.py), [`motion.py`](backend/clipstudio/motion.py)) turns a pick into a 1080x1920 MP4:
+The media engine ([`engine/`](backend/clipstudio/engine/), [`reframe.py`](backend/clipstudio/reframe.py), [`styles.py`](backend/clipstudio/styles.py), [`motion.py`](backend/clipstudio/motion.py)) turns a pick into a 1080x1920 MP4:
 
 - **Analysis (cached).** The source stretch is decoded at 10 fps; YuNet face detection, shot-change detection, black-bar detection and webcam detection produce a JSON analysis.
 - **Camera path.** The analysis becomes a smoothed, steady-cam style crop path per shot, or a composite layout (split, stacked speakers, picture-in-picture). Users can force a subject or drag the framing; only the cheap path step reruns.
@@ -280,13 +280,14 @@ clip-studio/
 │       ├── preload/              typed, context-isolated bridges to the renderer
 │       └── renderer/src/
 │           ├── views/            Create, Campaigns, Clip editor, Posts, Settings, Problems
-│           ├── components/       clip grid, editor panels, timeline, scorecard, posting, ui/
-│           └── lib/              API client + websocket hook, framing math, utils
+│           ├── components/       clip grid, timeline, scorecard, posting, ui/
+│           │   └── editor/       live preview and one file per editor panel (style, captions, layout, images, motion)
+│           └── lib/              API client (api.ts) + types, websocket hook, caption/motion logic, framing math
 ├── backend/
 │   ├── clipstudio/
-│   │   ├── api.py                FastAPI routes + websocket
-│   │   ├── worker.py             job queue: download, transcribe, pick, render
-│   │   ├── engine.py             yt-dlp, faster-whisper, FFmpeg rendering, upscaling
+│   │   ├── api/                  FastAPI app: context, request models, routes/ (system, jobs, clips, campaigns, media, posting)
+│   │   ├── worker/               job queue (JobQueue) + parts: pipeline, rendering, editor, framing, drafts, texts, library
+│   │   ├── engine/               proc, downloader (yt-dlp), transcriber (faster-whisper), layout, overlays, upscale, render
 │   │   ├── reframe.py            face/shot/webcam analysis and camera paths
 │   │   ├── styles.py             caption styles, ASS generation, pause/filler cuts
 │   │   ├── motion.py             zoom punches, synthesized SFX, music

@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CalendarClock, Check, ExternalLink, Link2, Loader2, LogIn, Plus, Send, Trash2, X } from 'lucide-react'
-import { Account, Api, Campaign, CampaignPosting, Platform, PLATFORMS, Post } from '@/lib/api'
+import { Account, ALL_PLATFORMS, Api, Campaign, CampaignPosting, Platform, PLATFORM_FORMAT_LABEL, PLATFORM_LABEL, Post } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/field'
 
-export const PLATFORM_LABEL: Record<Platform, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }
 export const PLATFORM_DOT: Record<Platform, string> = { tiktok: 'bg-[#25F4EE]', instagram: 'bg-[#E1306C]', youtube: 'bg-[#FF0000]', x: 'bg-[#E7E9EA]' }
 
 export function PlatformTag({ platform, name }: { platform: Platform; name?: string | null }) {
@@ -54,7 +53,8 @@ export async function openPosters(posts: Post[], api?: Api) {
 function AccountPicker({ accounts, picked, onChange }: { accounts: Account[]; picked: Set<number>; onChange: (s: Set<number>) => void }) {
   return (
     <div className="space-y-2">
-      {PLATFORMS.map(({ id, label }) => {
+      {ALL_PLATFORMS.map((id) => {
+        const label = PLATFORM_FORMAT_LABEL[id]
         const mine = accounts.filter((a) => a.platform === id)
         const on = mine.filter((a) => picked.has(a.id)).length
         const toggleAll = () => {
@@ -389,7 +389,7 @@ export function AccountsCard({ api, tick }: { api: Api; tick: number }) {
         </div>
         <div className="flex gap-2">
           <Select className="w-44" value={platform} onChange={(e) => setPlatform(e.target.value as Platform)}>
-            {PLATFORMS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+            {ALL_PLATFORMS.map((p) => <option key={p} value={p}>{PLATFORM_FORMAT_LABEL[p]}</option>)}
           </Select>
           <Input placeholder="Name, e.g. @mypage (filled in when you connect)" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
           <Button onClick={add} disabled={!name.trim()}><Plus size={16} /> Add</Button>

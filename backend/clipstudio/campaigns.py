@@ -37,6 +37,7 @@ DEFAULT_RULES: dict = {
     "other_rules": [],        # anything else worth keeping in front of the user
     "style": {},              # caption / hook title style for every clip (styles.py), partial
     "layout": None,           # default layout for the campaign's clips: {mode, bg, bg_color, seam, split, pip, upscale}
+    "transition": None,       # default transition between an edit's moments (edits.TRANSITIONS), None = fade
     "x_style": "vertical",    # what goes to X: "vertical" (the 9:16 clip) | "headline" (4:5, hook title bar on top)
     "platforms": [],          # where the campaign's clips go ([] = all platforms)
     # extra rules per platform, on top of the ones above:
@@ -181,6 +182,8 @@ def normalize_rules(d: dict | None) -> dict:
     out["style"] = clean_style(d.get("style") if isinstance(d.get("style"), dict) else {})
     from .engine import clean_layout
     out["layout"] = clean_layout(d.get("layout"), per_clip=False)
+    from .edits import TRANSITIONS
+    out["transition"] = d.get("transition") if d.get("transition") in TRANSITIONS else None
     xs = str(d.get("x_style") or "vertical").lower()
     out["x_style"] = xs if xs in X_STYLES else "vertical"
     named = {_platform(x) for x in _as_list(d.get("platforms"))}
@@ -217,15 +220,20 @@ def _platform(name) -> str:
     return ALIASES.get(n, n)
 
 
+# Instagram holds back clips the AI calls not safe for work unless the rules say otherwise
+DEFAULT_STRICTNESS = {"instagram": "strict"}
+
+
 def clean_platform_rules(d) -> dict:
     """{platform: {mentions, hashtags, banned, notes, strictness}} for every platform."""
     d = {_platform(k): v for k, v in d.items()} if isinstance(d, dict) else {}
     out = {}
     for p in PLATFORMS:
         r = d.get(p) if isinstance(d.get(p), dict) else {}
-        st = str(r.get("strictness") or "normal").lower()
+        default = DEFAULT_STRICTNESS.get(p, "normal")
+        st = str(r.get("strictness") or default).lower()
         out[p] = {**{k: _as_list(r.get(k)) for k in PLATFORM_RULE_KEYS},
-                  "strictness": st if st in STRICTNESS else "normal"}
+                  "strictness": st if st in STRICTNESS else default}
     return out
 
 

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, errorText } from '@/lib/utils'
 
 /** Small messages in the bottom corner instead of text that pushes the layout around. */
 export interface Toast {
@@ -21,7 +21,7 @@ export function toast(text: string, opts: { tone?: Toast['tone']; action?: Toast
   emit()
   setTimeout(() => dismiss(t.id), opts.ms ?? (t.tone === 'bad' ? 7000 : t.action ? 6000 : 2500))
 }
-toast.error = (e: unknown) => toast(e instanceof Error ? e.message : String(e), { tone: 'bad' })
+toast.error = (e: unknown) => toast(errorText(e), { tone: 'bad' })
 
 export function dismiss(id: number) {
   items = items.filter((t) => t.id !== id)
