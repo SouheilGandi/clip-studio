@@ -45,6 +45,7 @@ export class Api {
   campaignFrameUrl = (id: number) => `${this.base}/campaigns/${id}/frame`
   logoUrl = (id: number, v?: number) => `${this.base}/campaigns/${id}/logo${v ? `?v=${v}` : ''}`
   cancel = (id: number) => this.req(`/jobs/${id}/cancel`, { method: 'POST' })
+  stopLive = (id: number) => this.req(`/jobs/${id}/live/stop`, { method: 'POST' })
   retry = (id: number) => this.req(`/jobs/${id}/retry`, { method: 'POST' })
   remove = (id: number) => this.req(`/jobs/${id}`, { method: 'DELETE' })
   settings = () => this.req<Settings>('/settings')

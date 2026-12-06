@@ -19,12 +19,14 @@ from .. import engine, styles
 from ..campaigns import apply_campaign
 from ..db import ACTIVE, DB
 from ..events import EventHub
+from ..live import live_target
 from ..paths import source_video
 from ..settings import Settings
 from .drafts import DraftsMixin
 from .editor import EditorMixin
 from .framing import FramingMixin
 from .library import LibraryMixin
+from .live import LiveMixin
 from .pipeline import PipelineMixin
 from .rendering import RenderingMixin
 from .texts import TextsMixin
@@ -41,7 +43,7 @@ class JobContext(NamedTuple):
     guidance: str                   # campaign rules for the AI picker
 
 
-class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsMixin, TextsMixin, LibraryMixin):
+class JobQueue(LiveMixin, PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsMixin, TextsMixin, LibraryMixin):
     """The app's one job queue. This module keeps the state and the queue itself (start, add,
     cancel, retry, events); each mixin adds one area of work on top of it."""
 
@@ -67,6 +69,7 @@ class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsM
                                        thread_name_prefix="job")
         # single clip re-renders from the review screen run beside the main queue
         self.render_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="render")
+        self._live_init()
 
     def start(self) -> None:
         """Resume work left over from the last run (crash, app closed mid-job)."""
@@ -82,7 +85,9 @@ class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsM
             src = src.strip()
             if not src:
                 continue
-            jid = self.db.add_job(src, options, campaign_id)
+            target = live_target(src)
+            opts = {**options, "live": {"platform": target.platform, "channel": target.channel}} if target else options
+            jid = self.db.add_job(src, opts, campaign_id)
             ids.append(jid)
             self._emit_job(jid)
             self._submit(jid)
@@ -152,7 +157,12 @@ class JobQueue(PipelineMixin, RenderingMixin, EditorMixin, FramingMixin, DraftsM
         return JobContext(job, workdir, src, segs, opts, render_opts, guidance)
 
     def _submit(self, jid: int) -> None:
-        self.pool.submit(self._run_safe, jid)
+        job = self.db.job(jid) or {}
+        if (job.get("options") or {}).get("live"):
+            # a live lasts hours: its own thread, so it never holds up the normal queue
+            threading.Thread(target=self._run_safe, args=(jid,), daemon=True, name=f"live-{jid}").start()
+        else:
+            self.pool.submit(self._run_safe, jid)
 
     def _cancelled(self, jid: int) -> bool:
         with self._lock:
