@@ -66,6 +66,10 @@ export function useBackend() {
         } else if (ev.type === 'edit_draft') {
           if (ev.status === 'failed') toast(ev.message, { tone: 'bad', ms: 12000 })
           else if (ev.status === 'done') toast(ev.message, { tone: 'good', ms: 8000 })
+        } else if (ev.type === 'live_clips') {
+          const text = `${ev.count} new clip${ev.count === 1 ? '' : 's'} from ${ev.title || 'the live'}`
+          toast(text, { tone: 'good', ms: 10000 })
+          try { new Notification('Clip Studio', { body: text }) } catch { /* notifications unavailable */ }
         } else if (ev.type === 'clips') {
           setClipsTick((t) => t + 1)
           refresh()

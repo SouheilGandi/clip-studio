@@ -223,6 +223,41 @@ export function SettingsView({ api, onSaved, onRestart, postsTick = 0 }: { api: 
         </CardBody>
       </Card>
 
+      <Card>
+        <CardHeader><CardTitle>Live streams</CardTitle></CardHeader>
+        <CardBody className="grid grid-cols-3 gap-4">
+          <p className="col-span-3 text-[12px] text-muted">Paste a Twitch or Kick channel link (twitch.tv/name, kick.com/name) in Upload. If the channel is offline the app waits for it, then records on this computer and clips the newest part while it is still live.</p>
+          <div>
+            <Label hint="How often the newest part is picked and rendered">Clip every (minutes)</Label>
+            <Input type="number" min={5} max={60} value={s.live_chunk_min} onChange={(e) => set('live_chunk_min', Number(e.target.value))} />
+          </div>
+          <div>
+            <Label>Clips per part (at most)</Label>
+            <Input type="number" min={1} max={10} value={s.live_clips_per_chunk} onChange={(e) => set('live_clips_per_chunk', Number(e.target.value))} />
+          </div>
+          <div>
+            <Label hint="Weaker picks are dropped, so a boring part gives no clips">Minimum AI score</Label>
+            <Input type="number" min={0} max={100} value={s.live_min_score} onChange={(e) => set('live_min_score', Number(e.target.value))} />
+          </div>
+          <div>
+            <Label hint="Recording stops after this long, so a forgotten stream can't fill the disk (about 1-3 GB per hour)">Stop after (hours)</Label>
+            <Input type="number" min={0.25} max={48} step={0.5} value={s.live_max_hours} onChange={(e) => set('live_max_hours', Number(e.target.value))} />
+          </div>
+          <div>
+            <Label hint="While the channel is offline">Check if live every (minutes)</Label>
+            <Input type="number" min={0.5} max={30} value={s.live_check_min} onChange={(e) => set('live_check_min', Number(e.target.value))} />
+          </div>
+          <div>
+            <Label>Recording quality</Label>
+            <Select value={s.live_max_height} onChange={(e) => set('live_max_height', Number(e.target.value))}>
+              <option value={720}>720p</option>
+              <option value={1080}>1080p</option>
+              <option value={1440}>1440p</option>
+            </Select>
+          </div>
+        </CardBody>
+      </Card>
+
       <AccountsCard api={api} tick={postsTick} />
 
       <Card>

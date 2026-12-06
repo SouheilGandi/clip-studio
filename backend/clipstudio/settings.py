@@ -101,6 +101,13 @@ def defaults() -> dict:
         "parallel_jobs": 2,
         "export_dir": "",            # empty = <work_dir>/exports
         "cleanup_days": 7,           # delete source videos this many days after export (0 = never)
+        "live_chunk_min": 20,        # lives: clip the newest part every this many minutes
+        "live_clips_per_chunk": 3,   # ... up to this many clips per part
+        "live_min_score": 55,        # ... and only clips the AI scores at least this (0-100)
+        "live_max_hours": 8,         # stop recording a live after this long (disk safety)
+        "live_check_min": 2,         # offline channel: check this often whether it went live
+        "live_wait_hours": 24,       # ... and give up after this long
+        "live_max_height": 1080,     # sharpest live quality recorded
         "render": asdict(RenderOptions()),
         "layouts_v2": True,
         "post_slots": list(DEFAULT_SLOTS),

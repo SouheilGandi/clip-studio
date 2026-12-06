@@ -347,9 +347,10 @@ def chunks(duration: float) -> list[tuple[float, float]]:
 
 
 def scan(segs, duration, sig: Signals | None, settings, n, min_len, max_len, avoid, guidance, taste,
-         log: Log, cancel, ask=None) -> list[dict]:
+         log: Log, cancel, ask=None, span: tuple[float, float] | None = None) -> list[dict]:
+    """`span` = only look at (start, end) of the video (a live: its newest part), in one part."""
     ask = ask or router.ask
-    parts = chunks(duration)
+    parts = [span] if span else chunks(duration)
     target = max(SHORTLIST, n * 3)
     per = max(3, math.ceil(target / len(parts)))
     dur_txt = fmt_ts(duration)
@@ -363,7 +364,7 @@ def scan(segs, duration, sig: Signals | None, settings, n, min_len, max_len, avo
             return []
         k = min(per, max(3, int((b - a) / max(min_len, 1) / 1.5)))
         hot = ", ".join(f"{fmt_ts(t)} ({why})" for t, why in sig.hotspots(a, b)) if sig else ""
-        prompt = scan_prompt(lines, f"{fmt_ts(a)} to {fmt_ts(b)}" if len(parts) > 1 else "the whole video",
+        prompt = scan_prompt(lines, f"{fmt_ts(a)} to {fmt_ts(b)}" if len(parts) > 1 or span else "the whole video",
                              dur_txt, k, min_len, max_len, [x for x in avoid if x[1] > a and x[0] < b],
                              hot, guidance, taste)
         for attempt in (1, 2):  # Claude Code sometimes stops on its turn limit: one retry
@@ -414,17 +415,18 @@ def _scorecard(marks: dict, reasons: dict, hot: dict, critic: str = "") -> dict:
 
 def pick(segs: list[dict], duration: float, settings: dict, n: int = 5, min_len: int = 20, max_len: int = 60,
          avoid=None, guidance: str = "", sig: Signals | None = None, taste: str = "",
-         log: Log = lambda m: None, cancel=lambda: False, ask=None, edits=None) -> tuple[list[dict], str, dict]:
+         log: Log = lambda m: None, cancel=lambda: False, ask=None, edits=None,
+         span: tuple[float, float] | None = None) -> tuple[list[dict], str, dict]:
     """Returns (picks, provider, report). Picks: {start, end, title, why, score, scorecard}.
     `edits` = "auto" / a number asks the ranking call for edits too (same call, see edits.py):
-    they come after the clips, with an "edit" field."""
+    they come after the clips, with an "edit" field. `span` limits it to part of the video (see scan)."""
     ask = ask or router.ask
     avoid = list(avoid or [])
     words = all_words(segs)
     rules = bool(guidance.strip())
     report: dict = {"signals": [k for k, v in (sig.has.items() if sig else []) if v]}
 
-    cands = scan(segs, duration, sig, settings, n, min_len, max_len, avoid, guidance, taste, log, cancel, ask)
+    cands = scan(segs, duration, sig, settings, n, min_len, max_len, avoid, guidance, taste, log, cancel, ask, span)
     report["candidates"] = len(cands)
     if not cands:
         raise PickError("the AI found no candidates")
