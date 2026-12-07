@@ -31,6 +31,30 @@ def test_font_names_and_list(tmp_path):
     assert {"Anton", "Bebas Neue", "Poppins ExtraBold", "Luckiest Guy"} <= names
 
 
+def test_ass_scale_matches_libass(tmp_path):
+    """The preview scales CSS font sizes by `scale` so its text is as big as libass draws it."""
+    import subprocess
+    from PIL import Image, ImageFont
+    fonts = {f["name"]: f for f in styles.list_fonts(tmp_path)}
+    assert abs(fonts["Archivo Black"]["scale"] - 0.742) < 0.01
+    assert abs(fonts["Poppins ExtraBold"]["scale"] - 0.568) < 0.01
+    d = styles.fonts_dir(tmp_path)
+    for name in ("Archivo Black", "Poppins ExtraBold"):
+        f = fonts[name]
+        (tmp_path / "t.ass").write_text(
+            "[Script Info]\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+            "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: A,{name},100,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,10,10,0,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:01.00,A,,0,0,0,,WAIT FOR IT\n")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=1080x1920:d=0.1",
+                        "-vf", f"ass=t.ass:fontsdir={d}", "-frames:v", "1", "t.png"], cwd=tmp_path, check=True)
+        box = Image.open(tmp_path / "t.png").convert("L").getbbox()
+        want = ImageFont.truetype(str(d / f["file"]), round(100 * f["scale"])).getbbox("WAIT FOR IT")
+        assert abs((box[2] - box[0]) - (want[2] - want[0])) < 0.05 * (want[2] - want[0]), name
+
+
 def _wait_clips(client, jid, timeout=90):
     end = time.time() + timeout
     while time.time() < end:

@@ -48,7 +48,13 @@ DEFAULT_STYLE: dict = {
     "silence_strength": "gentle",
     # joins (transitions.py): how pause / filler cuts look, and the transition on parts you deleted
     "jump_style": "zoom",          # zoom (switch zoom at each jump cut) | cut | fade
-    "join_transition": "cut",      # transitions.NAMES  # which pauses count: gentle (over 1 s) | normal (0.6 s) | tight (0.4 s)
+    "join_transition": "cut",      # transitions.NAMES
+    # colour and sound of the picture (finishing.py)
+    "brightness": 0,               # -100..100
+    "contrast": 0,                 # -100..100
+    "saturation": 0,               # -100..100
+    "color_filter": "none",        # finishing.FILTERS
+    "voice_clean": False,          # take out hum / background noise and even out the voice  # which pauses count: gentle (over 1 s) | normal (0.6 s) | tight (0.4 s)
     # motion & sound (motion.py), made on export, played live in the preview
     "motion": "off",            # zoom punches on the big moments: off | subtle | strong
     "sfx": "whoosh",            # sound on each zoom punch: off | whoosh | impact | pop
@@ -110,7 +116,8 @@ def clean_style(d: dict | None) -> dict:
                 lo, hi = {"size": (20, 220), "title_size": (20, 200), "outline": (0, 30), "shadow": (0, 20),
                           "words": (1, 8), "position": (5, 95), "title_position": (2, 60),
                           "progress_height": (4, 40), "sfx_volume": (0, 100),
-                          "music_volume": (0, 100)}.get(k, (0, 999))
+                          "music_volume": (0, 100), "brightness": (-100, 100), "contrast": (-100, 100),
+                          "saturation": (-100, 100)}.get(k, (0, 999))
                 out[k] = max(lo, min(hi, int(round(float(v)))))
             elif isinstance(base, float):
                 out[k] = max(0.0, min(30.0, float(v)))
@@ -121,6 +128,9 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = v if v in ("color", "none") else "color"
             elif k == "progress":
                 out[k] = v if v in ("none", "top", "bottom") else "none"
+            elif k == "color_filter":
+                from .finishing import FILTERS
+                out[k] = v if v in FILTERS else "none"
             elif k == "jump_style":
                 out[k] = v if v in ("zoom", "cut", "fade") else "zoom"
             elif k == "join_transition":
@@ -183,6 +193,28 @@ def _font_names(path: Path) -> tuple[str, str]:
     return path.stem, path.stem
 
 
+def ass_scale(path: Path) -> float:
+    """Font size in the app's preview (CSS px, the em) per point of .ass font size. libass makes
+    a font's whole line (OS/2 winAscent + winDescent, else hhea) as tall as the .ass size, so
+    text there is smaller than a CSS font of the same size: by 0.74 for Archivo Black."""
+    data = path.read_bytes()
+    num = struct.unpack(">H", data[4:6])[0]
+    tables = {}
+    for i in range(num):
+        tag, _cs, off, _ln = struct.unpack(">4sIII", data[12 + 16 * i: 28 + 16 * i])
+        tables[tag] = off
+    upm = struct.unpack(">H", data[tables[b"head"] + 18: tables[b"head"] + 20])[0]
+    line = 0
+    if b"OS/2" in tables:
+        o = tables[b"OS/2"]
+        line = sum(struct.unpack(">HH", data[o + 74: o + 78]))
+    if not line and b"hhea" in tables:
+        h = tables[b"hhea"]
+        asc, desc = struct.unpack(">hh", data[h + 4: h + 8])
+        line = asc - desc
+    return round(upm / line, 4) if upm and line > 0 else 1.0
+
+
 def fonts_dir(home: Path) -> Path:
     """Folder handed to ffmpeg/libass: bundled fonts plus any the user dropped in."""
     d = home / "fonts"
@@ -208,7 +240,11 @@ def list_fonts(home: Path) -> list[dict]:
         name = full if full != family and not full.endswith("Regular") else family
         if name not in seen:
             seen.add(name)
-            out.append({"name": name, "file": f.name})
+            try:
+                scale = ass_scale(f)
+            except (OSError, struct.error, KeyError):
+                scale = 1.0
+            out.append({"name": name, "file": f.name, "scale": scale})
     return out
 
 
