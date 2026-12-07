@@ -41,7 +41,8 @@ class RenderingMixin:
                            self._clip_render_opts(c, render_opts, an), cancel,
                            style=style, captions=c.get("captions"), fonts=self.fonts,
                            analysis=an, upscaler=self.tools, **self._motion_args(c, style),
-                           cards=edits.cards(c["edit"]) if c.get("edit") else None)
+                           cards=edits.cards(c["edit"]) if c.get("edit") else None,
+                           cuts=c.get("layout"))
         old = c.get("path")
         if old and Path(old) != out:
             Path(old).unlink(missing_ok=True)
@@ -78,7 +79,8 @@ class RenderingMixin:
             an = self.framing(c, cancel, job)
             style = self.style_for(c, job)
             engine.render_x_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,
-                                 style=style, captions=c.get("captions"), fonts=self.fonts, analysis=an)
+                                 style=style, captions=c.get("captions"), fonts=self.fonts, analysis=an,
+                                 cuts=c.get("layout"))
         return out
 
     def x_headline(self, job: dict) -> bool:

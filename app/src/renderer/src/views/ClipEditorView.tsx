@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
-  Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
+  Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, Redo2, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
 } from 'lucide-react'
-import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Overlay, Segment, editTotal } from '@/lib/api'
+import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Loudness, Overlay, Segment, SilenceStrength, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { CLIP_STATUS } from '@/lib/status'
 import { toast } from '@/lib/toast'
@@ -13,17 +13,19 @@ import { Scorecard } from '@/components/Scorecard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/field'
 import { Timeline } from '@/components/Timeline'
-import { TrimBar } from '@/components/TrimBar'
+import { ClipTimeline, isCut, piecesOf, uncut } from '@/components/ClipTimeline'
 import { PlatformsPanel, RuleChecks } from '@/components/Publish'
 import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/MomentStrip'
 import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
+import { Choice } from '@/components/editor/controls'
+import { CutTextPanel, wordCut } from '@/components/editor/CutTextPanel'
 import { useFonts, usePresets } from '@/components/editor/hooks'
 import { ImagesPanel } from '@/components/editor/ImagesPanel'
 import { LayoutPanel } from '@/components/editor/LayoutPanel'
 import { LivePreview } from '@/components/editor/LivePreview'
 import { MotionPanel } from '@/components/editor/MotionPanel'
 import { StylePanel } from '@/components/editor/StylePanel'
-import { cutRanges, paddedRange, rechunk } from '@/lib/captions'
+import { autoCuts, clipCuts, isRestored, paddedRange, rechunk, SILENCE } from '@/lib/captions'
 import { MotionPreview, pickMusic } from '@/lib/motion'
 
 /** Everything you can change on a clip. Edited live, saved on its own, built into a video on export. */
@@ -48,6 +50,12 @@ function newPlatformTabs() {
   try { return !localStorage.getItem('cs.tip.platform-tabs') } catch { return false }
 }
 
+
+type Range = [number, number]
+/** True while typing in a field (a ticked checkbox or a button still lets the editor's shortcuts work). */
+const typing = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.(
+  'textarea, select, [contenteditable="true"], input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"])')
+const STRENGTH_LABEL: Record<SilenceStrength, string> = { gentle: 'Gentle', normal: 'Normal', tight: 'Tight' }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const texts = (l: CaptionLine[]) => l.map((x) => x.text)
@@ -99,7 +107,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const [doc, setDocState] = useState<Doc | null>(null)
   const saved = useRef<Doc | null>(null)
   const docOwner = useRef<number | null>(null) // the clip `saved` and the doc belong to
-  const history = useRef<{ stack: Doc[]; at: number; key: string }>({ stack: [], at: 0, key: '' })
+  const history = useRef<{ stack: Doc[]; redo: Doc[]; at: number; key: string }>({ stack: [], redo: [], at: 0, key: '' })
   const [, bump] = useState(0)
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [busy, setBusy] = useState<string | null>(null)
@@ -147,7 +155,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   useEffect(() => {
     let stale = false
     setClip(null); setLook(null); setDocState(null); saved.current = null; docOwner.current = null
-    history.current = { stack: [], at: 0, key: '' }
+    history.current = { stack: [], redo: [], at: 0, key: '' }
     setTitles([]); setSelOverlay(null); setSaving('idle')
     ;(async () => {
       const c = await loadJob((await api.clip(clipId)).job_id)
@@ -183,6 +191,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
       const now = Date.now()
       if (now - h.at > 800 || h.key !== key) { h.stack.push(d); if (h.stack.length > 100) h.stack.shift() }
       h.at = now; h.key = key
+      h.redo = []
       return { ...d, ...p }
     })
     bump((n) => n + 1)
@@ -198,8 +207,14 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   }
 
   const undo = useCallback(() => {
-    const prev = history.current.stack.pop()
-    if (prev) { history.current.key = ''; setDocState(prev); bump((n) => n + 1) }
+    const h = history.current
+    const prev = h.stack.pop()
+    if (prev && docRef.current) { h.redo.push(docRef.current); h.key = ''; setDocState(prev); bump((n) => n + 1) }
+  }, [])
+  const redo = useCallback(() => {
+    const h = history.current
+    const next = h.redo.pop()
+    if (next && docRef.current) { h.stack.push(docRef.current); h.key = ''; setDocState(next); bump((n) => n + 1) }
   }, [])
 
   // ------------------------------------------------------------------ auto-save
@@ -342,15 +357,26 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, clipId])
 
-  // keyboard: A approve, R reject, Shift+← → previous/next, Ctrl+Z undo (Space and ← → belong to the preview)
+  // keyboard: A approve, R reject, Shift+← → previous/next, Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo,
+  // S split, Delete delete the selected piece or words (Space, K, J, L, arrows belong to the preview)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      const k = e.key.toLowerCase()
+      if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) {
         if ((e.target as HTMLElement)?.closest('input, textarea')) return // let the field undo its own typing
-        e.preventDefault(); undo(); return
+        e.preventDefault()
+        if (k === 'y' || e.shiftKey) redo(); else undo()
+        return
       }
-      if ((e.target as HTMLElement)?.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
+      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
       const key = e.key.toLowerCase() // Caps Lock on still counts
+      if (key === 's' && doc) { e.preventDefault(); splitAtPlayhead(); return }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && doc) {
+        e.preventDefault()
+        if (wordSel) cutWords()
+        else if (selPiece) { if (isCut(doc.layout.cuts ?? [], ...selPiece)) restoreRange(selPiece); else deletePiece() }
+        return
+      }
       if (key === 'a' && clip?.status === 'ready' && !busy) review('approve')
       else if (key === 'r' && clip?.status === 'ready' && !busy) review('reject')
       else if (e.key === 'ArrowRight' && e.shiftKey) go(1)
@@ -400,11 +426,98 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
     toast(`This layout now applies to ${r.updated} clip${r.updated === 1 ? '' : 's'} and to future ones.`)
   })
 
-  const cuts = useMemo(() => (doc && look?.words
-    ? cutRanges(look.words, ...paddedRange(doc.start, doc.end, look.pad), !!doc.style.cut_silence, !!doc.style.cut_fillers)
-    : []), [doc, look])
-  const cutLen = cuts.reduce((n, [a, b]) => n + b - a, 0)
+  // ------------------------------------------------------------------ cutting
+  // the audio's loudness around the clip, so pauses are only cut where it is really quiet (as the export)
+  const [loud, setLoud] = useState<{ clip: number; l: Loudness } | null>(null)
+  const silenceOn = !!doc?.style.cut_silence
+  const loudRange = doc && look ? paddedRange(doc.start, doc.end, look.pad) : null
+  const loudOk = !!loud && loud.clip === clipId && !!loudRange && loud.l.t0 <= loudRange[0] + 0.05 &&
+    loud.l.t0 + loud.l.db.length * loud.l.hop >= loudRange[1] - 0.05
+  useEffect(() => {
+    if (!silenceOn || !loudRange || loudOk) return
+    let stale = false
+    const t = setTimeout(() => {
+      api.loudness(clipId, Math.max(0, loudRange[0] - 30), loudRange[1] + 30)
+        .then((l) => { if (!stale) setLoud({ clip: clipId, l }) }).catch(() => {})
+    }, 300)
+    return () => { stale = true; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipId, silenceOn, loudOk, range])
+  const loudness = loud && loud.clip === clipId ? loud.l : null
+  // clean-up cuts and the parts deleted by hand, computed the same way as the export so the
+  // preview skips exactly those parts
+  const auto = useMemo(() => (doc && look?.words
+    ? autoCuts(look.words, ...paddedRange(doc.start, doc.end, look.pad), doc.style, silenceOn ? loudness : null)
+    : []), [doc?.start, doc?.end, doc?.style, look, loudness, silenceOn]) // eslint-disable-line react-hooks/exhaustive-deps
+  const cuts = useMemo(() => (doc && look
+    ? clipCuts(auto, ...paddedRange(doc.start, doc.end, look.pad), doc.layout.cuts ?? [], doc.layout.keep ?? [])
+    : []), [auto, doc?.layout.cuts, doc?.layout.keep, doc?.start, doc?.end, look]) // eslint-disable-line react-hooks/exhaustive-deps
+  const autoShown = auto.filter((c) => !isRestored(c, doc?.layout.keep))
+  const autoLen = autoShown.reduce((n, [a, b]) => n + b - a, 0)
   const span = doc && look ? (([a, b]) => b - a)(paddedRange(doc.start, doc.end, look.pad)) : 0
+  const clipWords = useMemo(() => {
+    if (!doc || !look?.words) return []
+    const [a, b] = paddedRange(doc.start, doc.end, look.pad)
+    return look.words.filter((w) => (w.s + w.e) / 2 >= a && (w.s + w.e) / 2 <= b).sort((x, y) => x.s - y.s)
+  }, [doc?.start, doc?.end, look]) // eslint-disable-line react-hooks/exhaustive-deps
+  const playheadRef = useRef(0)
+  const [selPiece, setSelPiece] = useState<Range | null>(null)
+  const [wordSel, setWordSel] = useState<[number, number] | null>(null)
+  useEffect(() => { setSelPiece(null); setWordSel(null) }, [clipId])
+  const setCuts = (p: Partial<Pick<ClipLayout, 'cuts' | 'splits' | 'keep'>>, key = 'cuts') => {
+    if (!doc) return
+    change({ layout: { ...doc.layout, ...p } }, key)
+  }
+  // a pause or the clip's edges: kept in the export after the cut, so it must leave at least 1 s
+  const tooMuch = (manual: Range[]) => {
+    if (!doc || !look) return false
+    const [a, b] = paddedRange(doc.start, doc.end, look.pad)
+    return clipCuts(auto, a, b, manual, doc.layout.keep ?? []).length === 0 && manual.length > 0
+  }
+  function splitAtPlayhead() {
+    if (!doc) return
+    let t = playheadRef.current
+    if (t <= doc.start + 0.1 || t >= doc.end - 0.1) { toast('Move the playhead inside the clip to split it.', { tone: 'info' }); return }
+    // never split in the middle of a word: snap to its nearest edge when that is close
+    const w = clipWords.find((x) => x.s < t && t < x.e)
+    if (w) { const edge = t - w.s < w.e - t ? w.s : w.e; if (Math.abs(edge - t) <= 0.15) t = edge }
+    t = Math.round(t * 1000) / 1000
+    const splits = doc.layout.splits ?? []
+    if (splits.some((x) => Math.abs(x - t) < 0.1)) return
+    setCuts({ splits: [...splits, t].sort((a, b) => a - b) }, 'split')
+    setSelPiece(null)
+  }
+  function deletePiece() {
+    if (!doc || !selPiece) { toast('Split the clip, click a piece, then delete it.', { tone: 'info' }); return }
+    const manual = [...(doc.layout.cuts ?? []), selPiece]
+    if (tooMuch(manual)) { toast("That would cut the whole clip. Keep at least 1 second.", { tone: 'info' }); return }
+    setCuts({ cuts: manual }, 'delete-piece')
+  }
+  function restoreRange([a, b]: Range) {
+    if (!doc) return
+    setCuts({ cuts: uncut(doc.layout.cuts ?? [], a, b) }, 'restore')
+  }
+  function toggleAuto(c: Range) {
+    if (!doc) return
+    const keep = doc.layout.keep ?? []
+    setCuts({ keep: isRestored(c, keep) ? keep.filter((t) => !(c[0] - 0.05 <= t && t <= c[1] + 0.05)) : [...keep, Math.round((c[0] + c[1]) / 2 * 1000) / 1000] }, 'keep')
+  }
+  function cutWords() {
+    if (!doc || !wordSel) return
+    const [i, j] = [Math.min(...wordSel), Math.max(...wordSel)]
+    const manual = [...(doc.layout.cuts ?? []), wordCut(clipWords, i, j)]
+    if (tooMuch(manual)) { toast("That would cut the whole clip. Keep at least 1 second.", { tone: 'info' }); return }
+    setCuts({ cuts: manual }, 'cut-words')
+    setWordSel(null)
+  }
+  function restoreWord(w: { s: number; e: number }) {
+    if (!doc) return
+    const mid = (w.s + w.e) / 2
+    const hand = (doc.layout.cuts ?? []).find(([a, b]) => a <= mid && mid <= b)
+    if (hand) { restoreRange(hand); return }
+    const a = auto.find(([x, y]) => x <= mid && mid <= y)
+    if (a) toggleAuto(a)
+  }
 
   // motion & sound: automatic zoom punches for the range on screen (unless set by hand), music files
   const motionMode = doc?.style.motion ?? 'off'
@@ -430,6 +543,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   } : undefined
   const status = clip ? CLIP_STATUS[clip.status] : null
   const canUndo = history.current.stack.length > 0
+  const canRedo = history.current.redo.length > 0
 
   return (
     <div className="relative flex h-[calc(100vh-108px)] flex-col gap-3 overflow-hidden">
@@ -452,6 +566,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
             : saving === 'error' ? <span className="text-bad">Not saved</span> : null}
         </span>
         <Button size="sm" variant="ghost" disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={14} /> Undo</Button>
+        <Button size="sm" variant="ghost" disabled={!canRedo} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Redo2 size={14} /></Button>
         {job && <Button size="sm" variant={source ? 'secondary' : 'ghost'} onClick={() => setSource(!source)}
           title="Look around the original video, drag a new range, or ask for more clips"><Film size={14} /> Original video</Button>}
         {status && <Badge tone={status.tone}>{status.label}</Badge>}
@@ -524,8 +639,18 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     <label className="flex items-center gap-2 text-sm cursor-pointer">
                       <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!doc.style.cut_silence}
                         onChange={(e) => changeStyle({ ...doc.style, cut_silence: e.target.checked })} />
-                      Cut pauses longer than 0.6 s
+                      Cut pauses
                     </label>
+                    {doc.style.cut_silence && (
+                      <div className="space-y-1 pl-6">
+                        <Choice value={doc.style.silence_strength ?? 'gentle'} options={['gentle', 'normal', 'tight'] as const}
+                          labels={STRENGTH_LABEL} onChange={(v) => changeStyle({ ...doc.style, silence_strength: v })} />
+                        <p className="text-[11px] text-muted">
+                          Cuts pauses over {SILENCE[doc.style.silence_strength ?? 'gentle'][0]} s, only where the sound is really quiet, and keeps a little breathing room around words.
+                          Red marks on the timeline are pause cuts: click one to keep that pause.
+                        </p>
+                      </div>
+                    )}
                     <label className="flex items-center gap-2 text-sm cursor-pointer">
                       <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!doc.style.cut_fillers}
                         onChange={(e) => changeStyle({ ...doc.style, cut_fillers: e.target.checked })} />
@@ -533,11 +658,16 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     </label>
                     {(doc.style.cut_silence || doc.style.cut_fillers) && (
                       <p className="text-xs text-muted">
-                        {cuts.length
-                          ? <>{cuts.length} cut{cuts.length === 1 ? '' : 's'}: {Math.round(span * 10) / 10}s → <span className="font-medium text-ink">{Math.round((span - cutLen) * 10) / 10}s</span>. The preview skips them, the export removes them.</>
+                        {autoShown.length
+                          ? <>{autoShown.length} cut{autoShown.length === 1 ? '' : 's'}: {Math.round(span * 10) / 10}s → <span className="font-medium text-ink">{Math.round((span - autoLen) * 10) / 10}s</span>. The preview skips them, the export removes them.</>
                           : 'Nothing to cut in this clip.'}
                       </p>
                     )}
+                  </div>
+                  <div className="space-y-2 border-t border-line pt-4">
+                    <span className="text-xs font-semibold">Cut by text</span>
+                    <CutTextPanel words={clipWords} cuts={cuts} selection={wordSel} onSelection={setWordSel}
+                      onCut={cutWords} onRestoreWord={restoreWord} onSeek={(t) => seekPreview.current?.(t)} />
                   </div>
                   <div className="space-y-1.5 border-t border-line pt-4">
                     <div className="flex items-center gap-2">
@@ -562,7 +692,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                       <Button size="sm" disabled={!!busy} onClick={() => act('render', async () => { await save(); await api.editClip(clipId, { render: true }) })}>Try again</Button>
                     </div>
                   )}
-                  <p className="border-t border-line pt-4 text-[11px] text-muted">Trim with the bar under the preview. Shortcuts: Space play / pause · ← → jump 2 s · Shift+← → previous / next clip · A approve · R reject · Ctrl+Z undo</p>
+                  <p className="border-t border-line pt-4 text-[11px] text-muted">Trim, split and delete on the timeline under the preview. Shortcuts: Space or K play / pause · J L 1 s back / forward · ← → 2 s · , . 0.1 s · S split · Delete delete piece or words · Ctrl+Z undo · Ctrl+Shift+Z redo · Shift+← → previous / next clip · A approve · R reject</p>
                 </>}
                 {tab === 'style' && <>
                   <StylePanel style={doc.style} onChange={changeStyle} presets={presets} fonts={fonts} />
@@ -618,7 +748,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
-                  framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview}
+                  framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview} playheadRef={playheadRef}
                   onTime={tab === 'layout' || tab === 'motion' ? setPreviewTime : undefined}
                   onLayout={tab === 'images' ? undefined : (l) => {
                     change({ layout: l }, 'reframe')
@@ -626,8 +756,17 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   }} />
                 {framingBusy && <p className="-mt-2 flex items-center gap-1.5 text-[11px] text-muted"><Loader2 size={11} className="animate-spin" /> Finding faces, speakers and shots…</p>}
                 <div className="w-full max-w-2xl">
-                  <TrimBar start={doc.start} end={doc.end} duration={clip.edit ? (clip.edit.total ?? editTotal(clip.edit.parts)) : job.duration ?? 0} segments={segments.length ? segments : undefined}
-                    onChange={(s, e) => change({ start: s, end: e }, 'trim')} />
+                  <ClipTimeline start={doc.start} end={doc.end} pad={look.pad}
+                    duration={clip.edit ? (clip.edit.total ?? editTotal(clip.edit.parts)) : job.duration ?? 0} segments={segments.length ? segments : undefined}
+                    auto={auto} keep={doc.layout.keep ?? []} manual={doc.layout.cuts ?? []} splits={doc.layout.splits ?? []}
+                    selected={selPiece && piecesOf(doc.start, doc.end, doc.layout.splits).some((p) => Math.abs(p[0] - selPiece[0]) < 0.01 && Math.abs(p[1] - selPiece[1]) < 0.01) ? selPiece : null}
+                    playheadRef={playheadRef}
+                    onTrim={(s, e) => change({ start: s, end: e }, 'trim')}
+                    onSeek={(t) => seekPreview.current?.(t)}
+                    onSelect={setSelPiece} onSplit={splitAtPlayhead} onDelete={deletePiece} onRestore={restoreRange}
+                    onRemoveSplit={(t) => setCuts({ splits: (doc.layout.splits ?? []).filter((x) => x !== t) }, 'split')}
+                    onToggleAuto={toggleAuto}
+                    onRestoreAll={() => { setCuts({ cuts: [], splits: [], keep: [] }, 'reset-cuts'); setSelPiece(null) }} />
                 </div>
               </>
             ) : (
@@ -651,7 +790,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
               </div>
             )}
             <div className="rounded-3xl bg-panel p-5 text-[12px] leading-relaxed text-dim">
-              <span className="text-muted">Shortcuts</span><br />Space play / pause · ← → jump 2 s<br />Shift+← → previous / next clip<br />A approve · R reject · Ctrl+Z undo
+              <span className="text-muted">Shortcuts</span><br />Space / K play · J L ± 1 s · ← → ± 2 s · , . ± 0.1 s<br />S split · Delete delete piece / words<br />Ctrl+Z undo · Ctrl+Shift+Z redo<br />Shift+← → previous / next clip<br />A approve · R reject
             </div>
           </aside>
         </div>
