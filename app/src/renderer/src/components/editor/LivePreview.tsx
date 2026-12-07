@@ -7,6 +7,7 @@ import { cn, fmtTime } from '@/lib/utils'
 import { followPointer } from '@/lib/drag'
 import { isFiller, paddedRange, splitHook, wordsOf } from '@/lib/captions'
 import { MOTION, MotionPreview, zoomAt } from '@/lib/motion'
+import { Join, joinLook } from '@/lib/transitions'
 
 const LOGO_MARGIN = 48
 
@@ -99,7 +100,7 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
 }
 
 export function LivePreview({ api, media, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef, joins }: {
   api: Api; media: Media; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -115,6 +116,8 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   seekRef?: React.MutableRefObject<((t: number) => void) | null>
   /** kept at the playhead (source seconds) every frame, without re-rendering anyone (the clip timeline reads it) */
   playheadRef?: React.MutableRefObject<number>
+  /** the clip's joins and kept pieces: a hint of each transition and the jump-cut zoom */
+  joins?: { joins: Join[]; keeps: [number, number][] }
 }) {
   const playhead = useRef(playheadRef)
   playhead.current = playheadRef
@@ -406,6 +409,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
     return () => { window.removeEventListener('keydown', onKey); if (seekRef) seekRef.current = null }
   }, [seekRef])
 
+  const jl = joins ? joinLook(joins.joins, joins.keeps, t) : { zoom: 1, css: {}, veil: null, veilOpacity: 0 }
   const line = look.show_captions ? captions.find((c) => t >= c.s && t < c.e + 0.15) : undefined
   const words = line ? wordsOf(line).filter((w) => !(style.cut_fillers && isFiller(w.w))) : []
   const active = words.findIndex((w, i) => t >= w.s && t < (words[i + 1]?.s ?? w.e + 0.15))
@@ -455,8 +459,9 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
           className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" playsInline onLoadedMetadata={onLoaded}
           onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
-          style={motion && motion.mode !== 'off' ? { transform: `scale(${zoomAt(motion.mode, motion.punches, t)})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` } : undefined}
+          style={{ ...jl.css, transform: `scale(${(motion && motion.mode !== 'off' ? zoomAt(motion.mode, motion.punches, t) : 1) * jl.zoom})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` }}
           className={cn('absolute inset-0 h-full w-full', pickFace ? 'cursor-crosshair' : onLayout ? 'cursor-grab active:cursor-grabbing' : '')} />
+        {jl.veil && jl.veilOpacity > 0.01 && <div className="pointer-events-none absolute inset-0" style={{ background: jl.veil, opacity: jl.veilOpacity }} />}
         {line && (
           <div className="pointer-events-none absolute flex -translate-y-1/2 justify-center text-center" style={{ top: capStyle.top, left: capStyle.left, right: capStyle.right }}>
             <span style={{ ...capStyle, top: undefined, left: undefined, right: undefined, position: 'relative' }}>

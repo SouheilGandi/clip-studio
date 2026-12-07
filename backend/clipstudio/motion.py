@@ -132,19 +132,28 @@ def clean_punches(v) -> Optional[list[float]]:
     return sorted(set(out))
 
 
-def zoom_chain(top: str, punches: list[float], mode: str, fps: float, out_w: int, out_h: int) -> tuple[str, str]:
+def zoom_chain(top: str, punches: list[float], mode: str, fps: float, out_w: int, out_h: int,
+               steps: Optional[list] = None) -> tuple[str, str]:
     """filter_complex text that punches in on the [top] picture at `punches` (seconds from the
-    start of the clip). Captions and images go on afterwards, so they don't move."""
-    if mode not in ZOOM or not punches:
+    start of the clip), and holds a slight zoom over `steps` [(a, b)] (jump cuts, see
+    transitions.zoom_steps). Captions and images go on afterwards, so they don't move."""
+    from .transitions import JUMP_ZOOM
+    punches = punches if mode in ZOOM else []
+    steps = steps or []
+    if not punches and not steps:
         return "", top
-    z = ZOOM[mode]
     fps = fps or 30.0
-    terms = []
-    for p in punches:
-        a, b = p, p + z["in"] + z["hold"] + z["out"]
-        terms.append(f"clip(min((T-{a:.3f})/{z['in']:.3f},({b:.3f}-T)/{z['out']:.3f}),0,1)")
-    env = "+".join(terms).replace("T", f"(in/{fps:.4f})")
-    expr = f"1+{z['amount']:.3f}*({env})"
+    expr = "1"
+    if punches:
+        z = ZOOM[mode]
+        terms = []
+        for p in punches:
+            a, b = p, p + z["in"] + z["hold"] + z["out"]
+            terms.append(f"clip(min((T-{a:.3f})/{z['in']:.3f},({b:.3f}-T)/{z['out']:.3f}),0,1)")
+        expr += f"+{z['amount']:.3f}*({'+'.join(terms)})"
+    if steps:
+        expr += f"+{JUMP_ZOOM:.3f}*({'+'.join(f'between(T,{a:.3f},{b - 0.001:.3f})' for a, b in steps)})"
+    expr = expr.replace("T", f"(in/{fps:.4f})")
     chain = (f"[{top}]zoompan=z='{expr}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*{ZOOM_Y}'"
              f":d=1:s={out_w}x{out_h}:fps={fps:.4f}[zoomed]")
     return chain, "zoomed"

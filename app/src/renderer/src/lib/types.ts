@@ -154,19 +154,23 @@ export interface Clip {
 }
 
 export type EditKind = 'compilation' | 'story'
-export type Transition = 'fade' | 'dip' | 'swipe' | 'zoom' | 'flash'
+export type Transition = 'fade' | 'dip' | 'swipe' | 'zoom' | 'flash' | 'whip' | 'glitch' | 'blur'
+/** A join's transition in a clip: a plain cut or one of the edit transitions. */
+export type JoinTransition = 'cut' | Transition
 export const TRANSITIONS: { id: Transition; label: string }[] = [
   { id: 'fade', label: 'Fade' }, { id: 'dip', label: 'Dip to black' }, { id: 'swipe', label: 'Swipe' },
-  { id: 'zoom', label: 'Zoom blur' }, { id: 'flash', label: 'Flash' }
+  { id: 'zoom', label: 'Zoom blur' }, { id: 'flash', label: 'Flash' }, { id: 'whip', label: 'Whip pan' },
+  { id: 'glitch', label: 'Glitch' }, { id: 'blur', label: 'Blur' }
 ]
 /** One moment of an edit: source seconds, the transition INTO it (unused on the first), and the project
  *  (video) it comes from when that isn't the edit's own. */
-export interface EditPart { s: number; e: number; tr: Transition; job?: number }
+/** `d`: length of the transition into this part (default EDIT_LIMITS.tr) */
+export interface EditPart { s: number; e: number; tr: Transition; job?: number; d?: number }
 export interface ClipEdit { kind: EditKind; parts: EditPart[]; total?: number }
 export const EDIT_LIMITS = { tr: 0.4, minPart: 3, maxPart: 15, minParts: 2, maxParts: 6, minTotal: 15, maxTotal: 60 }
 /** Length of an edit: the moments back to back, each transition overlapping its neighbours. */
-export const editTotal = (parts: { s: number; e: number }[]) =>
-  parts.reduce((t, p) => t + (p.e - p.s), 0) - Math.max(0, parts.length - 1) * EDIT_LIMITS.tr
+export const editTotal = (parts: { s: number; e: number; d?: number }[]) =>
+  parts.reduce((t, p, i) => t + (p.e - p.s) - (i > 0 ? p.d ?? EDIT_LIMITS.tr : 0), 0)
 
 /** A short stable hash of a text (cache-busting URLs). */
 export function hashText(t: string): string {
@@ -233,6 +237,10 @@ export interface CaptionStyle {
   cut_fillers: boolean
   /** which pauses the pause cutter removes: gentle (over 1 s), normal (0.6 s), tight (0.4 s) */
   silence_strength?: SilenceStrength
+  /** how pause / filler cuts look: zoom (switch zoom at each), cut, fade */
+  jump_style?: 'zoom' | 'cut' | 'fade'
+  /** transition on the joins of parts you delete */
+  join_transition?: JoinTransition
   motion: MotionMode
   sfx: SfxName
   sfx_volume: number
@@ -273,6 +281,8 @@ export interface ClipLayout {
   splits?: number[]
   /** automatic clean-up cuts you restored: a time inside each */
   keep?: number[]
+  /** transitions set by hand on joins: t = a time inside the cut */
+  joins?: { t: number; tr: JoinTransition; d: number }[]
 }
 export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
