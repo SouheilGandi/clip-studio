@@ -125,6 +125,18 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
             out["frame"] = frame(d["frame"])
         if d.get("punches") is not None:
             out["punches"] = motion.clean_punches(d["punches"])
+        # cutting: parts deleted by hand [[a, b]], split points, automatic cuts restored (a time in each)
+        if isinstance(d.get("cuts"), list):
+            cuts = []
+            for c in d["cuts"][:300]:
+                if isinstance(c, (list, tuple)) and len(c) == 2:
+                    a, b = round(max(0.0, float(c[0])), 3), round(max(0.0, float(c[1])), 3)
+                    if b - a >= 0.05:
+                        cuts.append([a, b])
+            out["cuts"] = sorted(cuts)
+        for k in ("splits", "keep"):
+            if isinstance(d.get(k), list):
+                out[k] = sorted({round(max(0.0, float(x)), 3) for x in d[k][:300] if isinstance(x, (int, float))})
         sub = d.get("subject")
         if isinstance(sub, dict) and sub.get("t") is not None:
             out["subject"] = {"t": round(float(sub["t"]), 2), "x": _unit(sub.get("x", 0.5)), "y": _unit(sub.get("y", 0.5))}

@@ -90,6 +90,10 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         return {"updated": guard(queue.apply_layout_everywhere, cid)}
 
     # motion & sound
+    @app.get("/clips/{cid}/loudness")
+    def clip_loudness(cid: int, a: float, b: float):
+        return guard(queue.clip_loudness, cid, a, b)
+
     @app.post("/clips/{cid}/punches")
     def clip_punches(cid: int, body: PunchRequest):
         """Automatic zoom punch times for the clip (or the range being edited)."""

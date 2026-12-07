@@ -57,6 +57,7 @@ Clip Studio automates the whole path from source video to posted clip, while kee
 
 **Editor**
 - Review grid with keyboard shortcuts (approve, reject, next, undo), timeline trimming and "pick more".
+- **Cutting:** a clip timeline under the preview to split anywhere (S), delete pieces from the middle of a clip (Delete) and bring them back, cut by selecting words in the transcript, and undo/redo.
 - **Layouts:** auto (chosen per shot), follow the speaker, fixed framing, fit on blur, split screen (webcam over gameplay), two speakers stacked, picture-in-picture, and gameplay focus. Webcam boxes are detected and remembered per channel.
 - **Captions:** word-by-word highlighted captions with style presets, custom fonts, hook titles (with colour emoji), caption text editing, and optional removal of long pauses and filler words.
 - **Motion and sound:** zoom punches on the loudest moments snapped to word starts, synthesized sound effects, and background music with ducking under speech.
@@ -180,7 +181,7 @@ The media engine ([`engine/`](backend/clipstudio/engine/), [`reframe.py`](backen
 - **Analysis (cached).** The source stretch is decoded at 10 fps; YuNet face detection, shot-change detection, black-bar detection and webcam detection produce a JSON analysis.
 - **Camera path.** The analysis becomes a smoothed, steady-cam style crop path per shot, or a composite layout (split, stacked speakers, picture-in-picture). Users can force a subject or drag the framing; only the cheap path step reruns.
 - **Captions.** A resolved style (preset < app settings < campaign style < clip style) is compiled into an ASS subtitle file with per-word highlight and pop animation, burned in by libass with bundled open-licence fonts. Colour emoji in hook titles are drawn with Pillow from the system emoji font.
-- **Cleanup.** Optional cuts of pauses and filler words remap captions onto the kept ranges.
+- **Cleanup.** Optional cuts of pauses (gentle / normal / tight) and filler words, plus parts deleted by hand, remap captions onto the kept ranges. A pause is only cut where the audio's loudness envelope confirms silence (transcripts end words early and miss laughs), and every join gets a 30 ms audio fade so it doesn't click.
 - **Motion and audio.** Zoom punches, synthesized sound effects and ducked background music are added in the same FFmpeg filter graph.
 - **Upscale (optional).** Real-ESRGAN (ncnn/Vulkan) upscales low-resolution sources on the GPU.
 

@@ -10,6 +10,7 @@ constants below, so keep app/src/renderer/src/lib/motion.ts (MOTION) in sync.
 """
 from __future__ import annotations
 
+import math
 import subprocess
 import wave
 from pathlib import Path
@@ -49,6 +50,15 @@ def loudness(src: Path, s: float, e: float, hop: float = 0.05) -> np.ndarray:
         return np.zeros(0, dtype=np.float32)
     x = x[: len(x) // n * n].reshape(-1, n)
     return 20 * np.log10(np.sqrt((x ** 2).mean(axis=1)) + 1e-5)
+
+
+def loud_grid(src: Path, a: float, b: float, hop: float = 0.05) -> dict:
+    """Loudness envelope of [a, b] of src on a grid of `hop` seconds counted from the start of
+    the video (so two envelopes of the same video line up), rounded to 0.1 dB:
+    {t0, hop, db}. The clean-up cuts use it to check a pause is really quiet."""
+    t0 = max(0.0, math.floor(a / hop) * hop)
+    db = loudness(src, t0, b, hop) if b > t0 else np.zeros(0)
+    return {"t0": round(t0, 3), "hop": hop, "db": [round(float(x), 1) for x in db]}
 
 
 def _rolling_median(v: np.ndarray, k: int) -> np.ndarray:

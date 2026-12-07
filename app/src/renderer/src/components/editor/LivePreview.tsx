@@ -99,7 +99,7 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
 }
 
 export function LivePreview({ api, media, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef }: {
   api: Api; media: Media; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -113,7 +113,11 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   motion?: MotionPreview
   /** set to a function that moves the playhead (source seconds), e.g. for caption clicks */
   seekRef?: React.MutableRefObject<((t: number) => void) | null>
+  /** kept at the playhead (source seconds) every frame, without re-rendering anyone (the clip timeline reads it) */
+  playheadRef?: React.MutableRefObject<number>
 }) {
+  const playhead = useRef(playheadRef)
+  playhead.current = playheadRef
   const cutsRef = useRef(cuts)
   cutsRef.current = cuts
   const live = useRef({ layout, framing, pickFace })
@@ -205,6 +209,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         // skip what the export will cut (pauses, filler words)
         const cut = cutsRef.current.find(([a, b]) => tt >= a && tt < b - 0.02)
         if (cut) { seek(cut[1]); tt = cut[1] }
+        if (playhead.current) playhead.current.current = tt
         if (tt !== drawn.current || dirty.current) {
           drawn.current = tt
           dirty.current = false
@@ -369,25 +374,33 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
     }
   }
 
-  // Space plays / pauses, arrows jump 2 s (not while typing); captions can move the playhead
+  // Space / K play or pause, arrows jump 2 s, J L 1 s, comma / full stop 0.1 s (not while
+  // typing); captions and the clip timeline can move the playhead
   const keys = useRef({ toggle, seek, s0, s1 })
   keys.current = { toggle, seek, s0, s1 }
   useEffect(() => {
-    const jump = (x: number) => {
+    const jump = (x: number, back = false) => {
       const k = keys.current
-      const at = Math.min(Math.max(x, k.s0), k.s1 - 0.05)
+      let at = Math.min(Math.max(x, k.s0), k.s1 - 0.05)
+      // stepping back into a cut part lands before it (playing would skip forward over it again)
+      const cut = back && cutsRef.current.find(([a, b]) => at >= a && at < b - 0.02)
+      if (cut) at = Math.max(k.s0, cut[0] - 0.05)
       k.seek(at); setT(at)
+      if (playhead.current) playhead.current.current = at
     }
     if (seekRef) seekRef.current = jump
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !el) return
-      if (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName)) return
+      if (el.isContentEditable || ['TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName)) return
+      if (el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'color'].includes((el as HTMLInputElement).type)) return
       const v = video.current
       if (!v) return
-      if (e.code === 'Space') { e.preventDefault(); keys.current.toggle() }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); jump(v.currentTime + base.current - 2) }
-      else if (e.key === 'ArrowRight') { e.preventDefault(); jump(v.currentTime + base.current + 2) }
+      const at = v.currentTime + base.current
+      const step: Record<string, number> = { ArrowLeft: -2, ArrowRight: 2, j: -1, l: 1, ',': -0.1, '.': 0.1 }
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (e.code === 'Space' || key === 'k') { e.preventDefault(); keys.current.toggle() }
+      else if (key in step) { e.preventDefault(); jump(at + step[key], step[key] < 0) }
     }
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey); if (seekRef) seekRef.current = null }
