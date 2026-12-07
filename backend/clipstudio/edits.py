@@ -22,12 +22,13 @@ from typing import Callable
 
 from . import engine
 from .styles import ass_escape, ass_t
+from .transitions import MAX_D, MIN_D, XFADE
 
 KINDS = ("compilation", "story")
 # preset -> ffmpeg xfade transition
-TRANSITIONS = {"fade": "fade", "dip": "fadeblack", "swipe": "slideleft", "zoom": "zoomin", "flash": "fadewhite"}
+TRANSITIONS = XFADE   # preset -> ffmpeg xfade transition (transitions.py)
 DEFAULT_TR = "fade"
-TR_S = 0.4             # transition length (the two moments overlap this long)
+TR_S = 0.4             # default transition length (the two moments overlap this long); a part's "d" overrides it
 MIN_PARTS, MAX_PARTS = 2, 6
 MIN_PART_S, MAX_PART_S = 3.0, 15.0   # every moment is 3-15 s, picked by the AI or trimmed by hand
 AI_MIN_PART_S = MIN_PART_S
@@ -44,12 +45,19 @@ def part_len(p: dict) -> float:
     return float(p["e"]) - float(p["s"])
 
 
+def tr_len(parts: list[dict], i: int) -> float:
+    """Length of the transition into part i (0 for the first part)."""
+    if i <= 0 or i >= len(parts):
+        return 0.0
+    return float(parts[i].get("d") or TR_S)
+
+
 def offsets(parts: list[dict]) -> list[float]:
     """Where each part starts on the edit's timeline (the transitions overlap neighbours)."""
     out, t = [], 0.0
     for i, p in enumerate(parts):
         out.append(t)
-        t += part_len(p) - (TR_S if i < len(parts) - 1 else 0.0)
+        t += part_len(p) - tr_len(parts, i + 1)
     return out
 
 
@@ -87,6 +95,13 @@ def clean(edit: dict | None, duration=None, strict_total: bool = True, default_t
         if e - s > MAX_PART_S + 1e-6:
             raise EditError(f"each moment can be at most {MAX_PART_S:g} s long")
         part = {"s": round(s, 2), "e": round(e, 2), "tr": tr}
+        if p.get("d") not in (None, "") and parts:
+            try:
+                d = round(min(MAX_D, max(MIN_D, float(p["d"]))), 2)
+                if abs(d - TR_S) > 1e-6:
+                    part["d"] = d
+            except (TypeError, ValueError):
+                pass
         if job is not None:
             part["job"] = job
         parts.append(part)
@@ -119,7 +134,6 @@ def remap_segs(segs, parts: list[dict]) -> list[dict]:
     `segs` = the transcript, or a function giving the transcript of a part's project (job id or None)."""
     out = []
     offs = offsets(parts)
-    half = TR_S / 2
     cache: dict = {}
 
     def words_of(job):
@@ -129,8 +143,8 @@ def remap_segs(segs, parts: list[dict]) -> list[dict]:
         return cache[job]
     for i, (p, off) in enumerate(zip(parts, offs)):
         words = words_of(p.get("job"))
-        lo = p["s"] + (half if i > 0 else 0.0)
-        hi = p["e"] - (half if i < len(parts) - 1 else 0.0)
+        lo = p["s"] + tr_len(parts, i) / 2
+        hi = p["e"] - tr_len(parts, i + 1) / 2
         ws = []
         for w in words:
             mid = (w["s"] + w["e"]) / 2
@@ -204,10 +218,11 @@ def _graph(parts: list[dict], fps: float, audio: bool, size: tuple[int, int] | N
     for i in range(1, n):
         tr = TRANSITIONS.get(parts[i].get("tr") or DEFAULT_TR, "fade")
         off = offs[i]
-        g.append(f"[{v}][v{i}]xfade=transition={tr}:duration={TR_S}:offset={off:.3f}[x{i}]")
+        d = tr_len(parts, i)
+        g.append(f"[{v}][v{i}]xfade=transition={tr}:duration={d:.3f}:offset={off:.3f}[x{i}]")
         v = f"x{i}"
         if audio:
-            g.append(f"[{a}][a{i}]acrossfade=d={TR_S}:c1=tri:c2=tri[y{i}]")
+            g.append(f"[{a}][a{i}]acrossfade=d={d:.3f}:c1=tri:c2=tri[y{i}]")
             a = f"y{i}"
     return ";".join(g) + f";[{v}]null[vout]" + (f";[{a}]anull[aout]" if audio else "")
 

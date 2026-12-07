@@ -45,7 +45,10 @@ DEFAULT_STYLE: dict = {
     # clean-up cuts (made on export, skipped in the live preview)
     "cut_silence": False,       # cut pauses longer than SILENCE_GAP
     "cut_fillers": False,       # cut um / uh / euh...
-    "silence_strength": "gentle",  # which pauses count: gentle (over 1 s) | normal (0.6 s) | tight (0.4 s)
+    "silence_strength": "gentle",
+    # joins (transitions.py): how pause / filler cuts look, and the transition on parts you deleted
+    "jump_style": "zoom",          # zoom (switch zoom at each jump cut) | cut | fade
+    "join_transition": "cut",      # transitions.NAMES  # which pauses count: gentle (over 1 s) | normal (0.6 s) | tight (0.4 s)
     # motion & sound (motion.py), made on export, played live in the preview
     "motion": "off",            # zoom punches on the big moments: off | subtle | strong
     "sfx": "whoosh",            # sound on each zoom punch: off | whoosh | impact | pop
@@ -118,6 +121,11 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = v if v in ("color", "none") else "color"
             elif k == "progress":
                 out[k] = v if v in ("none", "top", "bottom") else "none"
+            elif k == "jump_style":
+                out[k] = v if v in ("zoom", "cut", "fade") else "zoom"
+            elif k == "join_transition":
+                from .transitions import NAMES
+                out[k] = v if v in NAMES else "cut"
             elif k == "silence_strength":
                 out[k] = v if v in SILENCE else "gentle"
             elif k == "motion":
