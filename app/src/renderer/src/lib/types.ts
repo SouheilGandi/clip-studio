@@ -298,6 +298,8 @@ export interface ClipLayout {
   mute?: boolean
   /** text boxes: x, y centre 0-1, size px on 1080x1920, s / e seconds from the clip start */
   texts?: { text: string; x: number; y: number; size: number; color: string; bg: string; font: string; s: number | null; e: number | null }[]
+  /** b-roll over the clip (finishing.clean_broll): s / e = seconds from the clip start */
+  broll?: BRoll[]
 }
 export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
@@ -341,6 +343,9 @@ export interface ClipLook {
 }
 
 export interface StylePreset { id: string; label: string; style: CaptionStyle }
+/** A video or picture laid over part of a clip: the whole frame, or a small window (centre x, y, width w as 0-1). */
+export interface BRoll { file: string; s: number; e: number; mode: 'full' | 'window'; x: number; y: number; w: number; from: number }
+
 export interface FontInfo {
   name: string; file: string
   /** CSS px per .ass font size point: libass draws a font's whole line at the .ass size (styles.ass_scale) */

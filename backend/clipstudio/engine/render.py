@@ -314,9 +314,11 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         colour = finishing.color_filter(style)
         cchain, top = (f"[base]{colour}[col]", "col") if colour else ("", "base")
         zchain, top = motion.zoom_chain(top, pts, style.get("motion", "off"), fps, OUT_W, OUT_H, jump)
+        broll_args, bchain, top = finishing.broll_chain(top, opts.broll, lambda rel: local(start + rel), dur_out,
+                                                         1 + len(specs), colour, (OUT_W, OUT_H))
         chain, top = image_chain(top, specs, 1)
         pchain, top = progress_chain(top, style, dur)
-        graph = layout + "".join(";" + x for x in (cchain, zchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
+        graph = layout + "".join(";" + x for x in (cchain, zchain, bchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
         amap = ["-map", "0:a?"]
         extra = []
         sound = has_audio(tmp)
@@ -327,13 +329,13 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             orig = "orig"
             amap = ["-map", "[orig]"]
         if bed is not None:
-            k = 1 + len(specs)
+            k = 1 + len(specs) + sum(1 for x in broll_args if x == "-i")
             extra = ["-i", bed_name]
             graph += (f";[{orig}][{k}:a]amix=inputs=2:duration=first:dropout_transition=0,volume=2[aout]"
                       if sound else f";[{k}:a]anull[aout]")
             amap = ["-map", "[aout]"]
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, *extra, "-filter_complex", graph,
-               "-map", "[v]", *amap, "-shortest"]
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, *broll_args, *extra,
+               "-filter_complex", graph, "-map", "[v]", *amap, "-shortest"]
         _encode(cmd, audio, opts, out_path, cancel)
         if speeds_out or freezes_out:
             _retime(out_path, speeds_out, freezes_out, opts, fps, cancel)
@@ -406,31 +408,36 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
         bw, bh = _even(min(W - bx, bars["w"] * W)), _even(min(H - by, bars["h"] * H))
-        lay = x_layout(bw, bh, headline, style)
-        (out / ass_name).write_text(with_watermark(styles.build_x_ass(chunks, s, e, headline, style, lay, opts.captions),
+        xl = x_layout(bw, bh, headline, style)
+        (out / ass_name).write_text(with_watermark(styles.build_x_ass(chunks, s, e, headline, style, xl, opts.captions),
                                                    opts, (X_W, X_H), style), encoding="utf-8")
         bar = "0x" + str(style.get("title_bg") or "#FFFFFF").lstrip("#")
         colour = finishing.color_filter(style)
         graph = (f"[0:v]crop={bw}:{bh}:{bx}:{by}{',' + colour if colour else ''},split[a][b];"
                  f"[a]scale=270:338:force_original_aspect_ratio=increase,crop=270:338,gblur=sigma=14,"
                  f"eq=brightness=-0.18,scale={X_W}:{X_H}[bg];"
-                 f"[b]scale={lay['vw']}:{lay['vh']}:flags=lanczos[fg];"
-                 f"[bg][fg]overlay={lay['vx']}:{lay['vy']},format=yuv420p[base]")
+                 f"[b]scale={xl['vw']}:{xl['vh']}:flags=lanczos[fg];"
+                 f"[bg][fg]overlay={xl['vx']}:{xl['vy']},format=yuv420p[base]")
         top = "base"
-        if lay["head"]:
-            graph += f";[base]drawbox=x=0:y=0:w={X_W}:h={lay['head']}:color={bar}:t=fill[hd]"
+        if xl["head"]:
+            graph += f";[base]drawbox=x=0:y=0:w={X_W}:h={xl['head']}:color={bar}:t=fill[hd]"
             top = "hd"
+        broll_args, bchain, top = finishing.broll_chain(top, opts.broll, lambda rel: local(start + rel), e - s, 1,
+                                                         colour, (xl["vw"], xl["vh"]), (xl["vx"], xl["vy"]))
+        if bchain:
+            graph += ";" + bchain
+        nb = sum(1 for x in broll_args if x == "-i")
         logo = logo_spec(opts)
         images = ["-loop", "1", "-i", str(logo["path"])] if logo else []
         if logo:
-            lchain, top = image_chain(top, [logo], 1)
+            lchain, top = image_chain(top, [logo], 1 + nb)
             graph += ";" + lchain
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         graph += f";[{top}]ass={ass_name}{fontsdir},setsar=1[v]"
         afilter = finishing.audio_filter(lay, style, vols_out) if has_audio(tmp) else ""
         if afilter:
             graph += f";[0:a]{afilter}[orig]"
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *broll_args, *images, "-filter_complex", graph,
                "-map", "[v]", "-map", "[orig]" if afilter else "0:a?", *(["-shortest"] if logo else [])]
         audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
         _encode(cmd, audio, opts, out_path, cancel)

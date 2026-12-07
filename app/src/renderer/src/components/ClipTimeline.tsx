@@ -39,7 +39,7 @@ export const isCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y])
  */
 export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, manual, splits, selected,
   playheadRef, onTrim, onSeek, onSelect, onSplit, onRemoveSplit, onDelete, onRestore, onToggleAuto, onRestoreAll,
-  joins = [], selectedJoin = null, onJoin, speeds = [], freezes = [], outLen }: {
+  joins = [], selectedJoin = null, onJoin, speeds = [], freezes = [], outLen, broll = [], onBroll }: {
   start: number; end: number; duration: number; pad: number
   segments?: { s: number; e: number }[]
   /** automatic clean-up cuts (all of them, restored ones too) */
@@ -64,6 +64,9 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
   freezes?: { t: number; d: number }[]
   /** length of the exported clip, with speed and freezes */
   outLen?: number
+  /** b-roll ranges (source seconds): a bar along the top, click to edit */
+  broll?: Range[]
+  onBroll?: (i: number) => void
   /** where kept pieces meet, with their transitions (lib/transitions.ts) */
   joins?: Join[]
   selectedJoin?: number | null
@@ -237,6 +240,12 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
             <span className="absolute left-1/2 top-0.5 -translate-x-1/2 text-[10px] leading-none">❄</span>
           </span>
         ))}
+        {/* b-roll: a purple bar along the top for each */}
+        {broll.map(([a, b], i) => (b > w0 && a < w1 ? (
+          <button key={`b${i}`} onClick={() => onBroll?.(i)} title={`B-roll ${i + 1}: ${(b - a).toFixed(1)} s. Click to edit`}
+            className="absolute top-0 z-20 h-2 cursor-pointer rounded-b-sm bg-violet-400/90 hover:bg-violet-300"
+            style={{ left: pct(Math.max(a, w0)), width: wide(Math.max(a, w0), Math.min(b, w1)) }} />
+        ) : null))}
         {/* playhead */}
         <div ref={head} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_4px_rgba(0,0,0,0.8)]" />
       </div>
