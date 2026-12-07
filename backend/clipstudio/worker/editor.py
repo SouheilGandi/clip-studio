@@ -10,6 +10,12 @@ from ..db import RENDERED_CLIP
 from .. import problems
 
 
+# layout keys timed on a clip's own video: an edit's new moments make them meaningless
+EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep")
+# layout keys that belong to one clip only and survive "apply layout to all"
+OWN_CUTS = ("cuts", "splits", "keep")
+
+
 class EditorMixin:
     """Part of JobQueue (see worker/__init__.py): uses its db, settings, hub and helpers."""
 
@@ -39,12 +45,12 @@ class EditorMixin:
                 c = {**c, "edit": new}
                 start, end = 0.0, edits.total(new["parts"])
                 lay = dict(c.get("layout") or {})
-                lay.pop("punches", None)
-                lay.pop("shots", None)
+                for k in EDIT_TIMED:
+                    lay.pop(k, None)
                 self.db.update_clip(cid, edit=new, captions=None, layout=lay or None, needs_render=1)
                 reset_captions, captions = False, None
                 if layout is not None:
-                    layout = {k: v for k, v in layout.items() if k not in ("punches", "shots")}
+                    layout = {k: v for k, v in layout.items() if k not in EDIT_TIMED}
         if c.get("edit"):
             dur = edits.total(c["edit"]["parts"])
         new_start = max(0.0, float(start if start is not None else c["start"]))
@@ -113,11 +119,11 @@ class EditorMixin:
             self.db.update_campaign(job["campaign_id"], rules=rules)
             ids = self.db.campaign_clip_ids(job["campaign_id"])
             for x in ids:
-                self.db.update_clip(x, **{key: None})  # inherit the campaign's
+                self.db.update_clip(x, **{key: self._own_part(x, key, None)})  # inherit the campaign's
         else:
             ids = [x["id"] for x in self.db.clips(c["job_id"])]
             for x in ids:
-                self.db.update_clip(x, **{key: value})
+                self.db.update_clip(x, **{key: self._own_part(x, key, value)})
         n, jobs = 0, set()
         for x in ids:
             clip = self.db.clip(x)
@@ -132,6 +138,27 @@ class EditorMixin:
         if job.get("campaign_id"):
             self.hub.publish({"type": "campaign", "campaign_id": job["campaign_id"]})
         return n
+
+    def _own_part(self, cid: int, key: str, value):
+        """`value` for clip cid's `key`, keeping what belongs to that clip alone (its cuts)."""
+        if key != "layout":
+            return value
+        lay = (self.db.clip(cid) or {}).get("layout") or {}
+        own = {k: lay[k] for k in OWN_CUTS if lay.get(k)}
+        if not own:
+            return value
+        return {**(value or {}), **own}
+
+    def clip_loudness(self, cid: int, a: float, b: float) -> dict:
+        """Loudness envelope of [a, b] of the video a clip is cut from, so the editor's preview
+        cuts pauses exactly where the export will (styles.cut_ranges)."""
+        c = self.db.clip(cid)
+        if not c:
+            raise KeyError("clip not found")
+        _f, src, _segs, dur = self.media(c, segs=False)
+        if dur:
+            b = min(b, float(dur))
+        return motion.loud_grid(src, max(0.0, a), b, styles.LOUD_HOP)
 
     def clip_look(self, cid: int) -> dict:
         """What the editor needs: resolved style, the clip's own part of it, and caption lines."""
@@ -160,7 +187,8 @@ class EditorMixin:
                   "shots": lay.get("shots") or {}, "pip": {**{"shape": "rounded", "pos": "tr", "size": 0.38},
                                                          **(render.pip or {}), **(lay.get("pip") or {})},
                   "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale),
-                  "punches": lay.get("punches")}
+                  "punches": lay.get("punches"),
+                  "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or []}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]

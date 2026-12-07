@@ -231,6 +231,8 @@ export interface CaptionStyle {
   progress_height: number
   cut_silence: boolean
   cut_fillers: boolean
+  /** which pauses the pause cutter removes: gentle (over 1 s), normal (0.6 s), tight (0.4 s) */
+  silence_strength?: SilenceStrength
   motion: MotionMode
   sfx: SfxName
   sfx_volume: number
@@ -251,6 +253,10 @@ export type ShotMode = Exclude<LayoutMode, 'auto'>
 export interface Frame { x: number | null; y: number | null; zoom: number }
 export interface Subject { t: number; x: number; y: number }
 export type Background = 'blur' | 'color' | 'black'
+export type SilenceStrength = 'gentle' | 'normal' | 'tight'
+/** Loudness envelope of a stretch of the video: db[i] is the level of [t0 + i*hop, t0 + (i+1)*hop). */
+export interface Loudness { t0: number; hop: number; db: number[] }
+
 export interface ClipLayout {
   mode: LayoutMode; cam: CamBox | null; split: number
   frame?: Frame | null; subject?: Subject | null
@@ -261,6 +267,12 @@ export interface ClipLayout {
   upscale?: boolean
   /** zoom punch times (source seconds) set by hand; null / missing = automatic */
   punches?: number[] | null
+  /** parts deleted by hand [[a, b]] (source seconds) */
+  cuts?: [number, number][]
+  /** split points on the clip timeline (source seconds) */
+  splits?: number[]
+  /** automatic clean-up cuts you restored: a time inside each */
+  keep?: number[]
 }
 export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */

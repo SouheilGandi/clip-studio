@@ -1,6 +1,6 @@
 /** The HTTP client for the local backend (one method per endpoint). Types live in lib/types.ts
  * and are re-exported here, so `import { Clip, Api } from '@/lib/api'` keeps working. */
-import { Account, CamBox, Campaign, CampaignPosting, CampaignRules, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, EditKind, EditPart, FontInfo, Framing, Job, Media, Overlay, Platform, Post, PostTexts, Problem, ProviderStatus, Segment, Settings, StylePreset, Subject, hashText } from '@/lib/types'
+import { Account, CamBox, Campaign, CampaignPosting, CampaignRules, CaptionLine, CaptionStyle, Clip, ClipLayout, ClipLook, EditKind, EditPart, FontInfo, Framing, Job, Loudness, Media, Overlay, Platform, Post, PostTexts, Problem, ProviderStatus, Segment, Settings, StylePreset, Subject, hashText } from '@/lib/types'
 
 export * from '@/lib/types'
 
@@ -99,6 +99,8 @@ export class Api {
   addAsset = (path: string) => this.req<{ file: string }>('/assets', { method: 'POST', body: JSON.stringify({ path }) })
   addAssetData = (pngDataUrl: string) =>
     this.req<{ file: string }>('/assets/data', { method: 'POST', body: JSON.stringify({ png_base64: pngDataUrl }) })
+  loudness = (clipId: number, a: number, b: number) =>
+    this.req<Loudness>(`/clips/${clipId}/loudness?a=${a.toFixed(2)}&b=${b.toFixed(2)}`)
   punches = (clipId: number, mode: string, start: number, end: number) =>
     this.req<{ punches: number[] }>(`/clips/${clipId}/punches`, { method: 'POST', body: JSON.stringify({ mode, start, end }) })
   music = () => this.req<{ folder: string; files: string[] }>('/music')

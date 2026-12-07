@@ -6,6 +6,7 @@ The app's live preview draws the same dict with HTML, so keep both in sync.
 """
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import struct
@@ -44,6 +45,7 @@ DEFAULT_STYLE: dict = {
     # clean-up cuts (made on export, skipped in the live preview)
     "cut_silence": False,       # cut pauses longer than SILENCE_GAP
     "cut_fillers": False,       # cut um / uh / euh...
+    "silence_strength": "gentle",  # which pauses count: gentle (over 1 s) | normal (0.6 s) | tight (0.4 s)
     # motion & sound (motion.py), made on export, played live in the preview
     "motion": "off",            # zoom punches on the big moments: off | subtle | strong
     "sfx": "whoosh",            # sound on each zoom punch: off | whoosh | impact | pop
@@ -53,8 +55,10 @@ DEFAULT_STYLE: dict = {
     "music_duck": True,         # music gets quieter while someone talks
 }
 
-SILENCE_GAP = 0.6   # a pause longer than this is cut
-CUT_MARGIN = 0.12   # breathing room kept on each side of a cut
+# silence_strength -> (a pause longer than this is cut, breathing room kept on each side of the cut)
+SILENCE = {"gentle": (1.0, 0.25), "normal": (0.6, 0.2), "tight": (0.4, 0.15)}
+SILENCE_GAP, CUT_MARGIN = SILENCE["normal"]
+LOUD_HOP = 0.05     # loudness envelope step (s) used to check that a pause is really quiet
 FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "euh", "heu", "ehh"}
 
 PRESETS: dict[str, dict] = {
@@ -114,6 +118,8 @@ def clean_style(d: dict | None) -> dict:
                 out[k] = v if v in ("color", "none") else "color"
             elif k == "progress":
                 out[k] = v if v in ("none", "top", "bottom") else "none"
+            elif k == "silence_strength":
+                out[k] = v if v in SILENCE else "gentle"
             elif k == "motion":
                 out[k] = v if v in ("off", "subtle", "strong") else "off"
             elif k == "sfx":
@@ -253,9 +259,85 @@ def is_filler(word: str) -> bool:
     return re.sub(r"[^\w]", "", word.lower()) in FILLERS
 
 
-def cut_ranges(words: list[dict], start: float, end: float, silence: bool, fillers: bool) -> list[tuple[float, float]]:
-    """Parts of [start, end] to remove: filler words and/or long pauses (with a little margin
-    kept around speech). The app's live preview computes the same thing."""
+def percentile(v: list[float], p: float) -> float:
+    """numpy's default (linear) percentile, written out so the app's preview computes the same."""
+    xs = sorted(v)
+    k = (len(xs) - 1) * p / 100
+    f = int(k)
+    c = min(f + 1, len(xs) - 1)
+    return xs[f] + (xs[c] - xs[f]) * (k - f)
+
+
+def quiet_level(loud: dict | None, start: float, end: float) -> float | None:
+    """Loudness (dB) under which the audio of [start, end] counts as a pause, from its envelope
+    {t0, hop, db} (motion.loud_grid). None when the audio can't tell speech from pauses (flat
+    music, noise, too short): then only the words decide."""
+    if not loud or not loud.get("db"):
+        return None
+    t0, hop, db = float(loud["t0"]), float(loud["hop"]), loud["db"]
+    i0 = max(0, math.ceil(round((start - t0) / hop, 6)))
+    i1 = min(len(db), math.floor(round((end - t0) / hop, 6)))
+    frames = db[i0:i1]
+    if len(frames) < 10:
+        return None
+    lo, hi = percentile(frames, 10), percentile(frames, 95)
+    if hi - lo < 12:
+        return None
+    return lo + 0.35 * (hi - lo)
+
+
+def quiet_runs(loud: dict, a: float, b: float, thr: float) -> list[tuple[float, float]]:
+    """The stretches of [a, b] where the audio really is quiet (below thr). A sound of 0.1 s or
+    less inside a pause (a click, a breath) doesn't break it; anything longer (a laugh, a word
+    the transcript missed) does, so it is kept."""
+    t0, hop, db = float(loud["t0"]), float(loud["hop"]), loud["db"]
+    i0 = max(0, math.ceil(round((a - t0) / hop, 6)))
+    i1 = min(len(db), math.floor(round((b - t0) / hop, 6)))
+    if i1 <= i0:
+        return []
+    quiet = [db[i] < thr for i in range(i0, i1)]
+    n = len(quiet)
+    i = 0
+    while i < n:  # fill short loud blips between quiet frames
+        if not quiet[i]:
+            j = i
+            while j < n and not quiet[j]:
+                j += 1
+            if 0 < i and j < n and j - i <= 2:
+                for k in range(i, j):
+                    quiet[k] = True
+            i = j
+        else:
+            i += 1
+    runs, i = [], 0
+    while i < n:
+        if quiet[i]:
+            j = i
+            while j < n and quiet[j]:
+                j += 1
+            runs.append((t0 + (i0 + i) * hop, t0 + (i0 + j) * hop))
+            i = j
+        else:
+            i += 1
+    return runs
+
+
+def _merge(cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    merged: list[tuple[float, float]] = []
+    for a, b in sorted(cuts):
+        if merged and a <= merged[-1][1] + 0.05:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def cut_ranges(words: list[dict], start: float, end: float, silence: bool, fillers: bool,
+               strength: str = "gentle", loud: dict | None = None) -> list[tuple[float, float]]:
+    """Parts of [start, end] to remove: filler words and/or long pauses (with some breathing
+    room kept around speech). With the audio's loudness envelope `loud`, a pause is only cut
+    where the audio is really quiet: transcripts often end a word before its sound does, and
+    miss laughs. The app's live preview computes the same thing (lib/captions.ts)."""
     if not (silence or fillers):
         return []
     ws = sorted((w for w in words if w["e"] > start and w["s"] < end), key=lambda w: w["s"])
@@ -264,25 +346,43 @@ def cut_ranges(words: list[dict], start: float, end: float, silence: bool, fille
         cuts += [(w["s"], w["e"]) for w in ws if is_filler(w["w"])]
         ws = [w for w in ws if not is_filler(w["w"])]
     if silence:
+        gap, margin = SILENCE.get(strength) or SILENCE["gentle"]
+        thr = quiet_level(loud, start, end)
         prev_end = start
         for w in ws + [{"s": end, "e": end}]:
             gap_s, gap_e = prev_end, w["s"]
-            lead = 0 if gap_s == start else CUT_MARGIN   # no margin needed at the clip edges
-            trail = 0 if gap_e == end else CUT_MARGIN
-            if gap_e - gap_s > SILENCE_GAP:
-                cuts.append((gap_s + lead, gap_e - trail))
+            if gap_e - gap_s > gap:
+                runs = quiet_runs(loud, gap_s, gap_e, thr) if thr is not None else [(gap_s, gap_e)]
+                for a, b in runs:
+                    if b - a <= gap:
+                        continue
+                    lead = 0 if gap_s == start and a <= start + LOUD_HOP else margin  # no room needed at the clip edges
+                    trail = 0 if gap_e == end and b >= end - LOUD_HOP else margin
+                    cuts.append((a + lead, b - trail))
             prev_end = max(prev_end, w["e"])
     clipped = ((max(start, a), min(end, b)) for a, b in cuts)
-    cuts = sorted((a, b) for a, b in clipped if b - a >= 0.08)  # clamp first, then drop slivers (as the preview)
-    merged: list[tuple[float, float]] = []
-    for a, b in cuts:
-        if merged and a <= merged[-1][1] + 0.05:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-        else:
-            merged.append((a, b))
+    merged = _merge([(a, b) for a, b in clipped if b - a >= 0.08])  # clamp first, then drop slivers (as the preview)
     # never cut the whole clip
     if sum(b - a for a, b in merged) > (end - start) - 1:
         return []
+    return [(round(a, 3), round(b, 3)) for a, b in merged]
+
+
+def clip_cuts(words: list[dict], start: float, end: float, style: dict, loud: dict | None = None,
+              manual: list | None = None, keep: list | None = None) -> list[tuple[float, float]]:
+    """Everything cut out of [start, end]: the automatic clean-up cuts (minus the ones you
+    restored: `keep` holds a time inside each) and the parts you deleted yourself (`manual`)."""
+    auto = cut_ranges(words, start, end, bool(style.get("cut_silence")), bool(style.get("cut_fillers")),
+                      style.get("silence_strength") or "gentle", loud)
+    if keep:
+        auto = [(a, b) for a, b in auto if not any(a - 0.05 <= float(t) <= b + 0.05 for t in keep)]
+    man = [(max(start, float(a)), min(end, float(b))) for a, b in (manual or [])]
+    man = [(a, b) for a, b in man if b - a >= 0.05]
+    merged = _merge(auto + man)
+    if sum(b - a for a, b in merged) > (end - start) - 1:
+        merged = _merge(man)  # too much: your own cuts win
+        if sum(b - a for a, b in merged) > (end - start) - 1:
+            return []
     return [(round(a, 3), round(b, 3)) for a, b in merged]
 
 
@@ -311,11 +411,21 @@ def remap_time(t: float, start: float, keeps: list[tuple[float, float]]) -> floa
 
 
 def remap_chunks(chunks: list[dict], start: float, keeps: list[tuple[float, float]], drop_fillers: bool) -> list[dict]:
-    """Caption lines moved onto the cut clip's timeline; cut filler words disappear."""
+    """Caption lines moved onto the cut clip's timeline; cut filler words and words in a part
+    you deleted disappear."""
     out = []
+
+    gaps = [(keeps[i][1], keeps[i + 1][0]) for i in range(len(keeps) - 1)]
+    if keeps and keeps[0][0] > start + 0.01:
+        gaps.append((start, keeps[0][0]))
+
+    def shown(w: dict) -> bool:
+        mid = (w["s"] + w["e"]) / 2
+        return not any(a < mid < b for a, b in gaps)
+
     for c in chunks:
         ws = c.get("words") or _spread(c["text"], c["s"], c["e"])
-        kept = [w for w in ws if not (drop_fillers and is_filler(w["w"]))]
+        kept = [w for w in ws if not (drop_fillers and is_filler(w["w"])) and shown(w)]
         if not kept:
             continue
         nw = [{"w": w["w"], "s": remap_time(w["s"], start, keeps), "e": remap_time(w["e"], start, keeps)} for w in kept]
