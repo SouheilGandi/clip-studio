@@ -76,6 +76,8 @@ class RenderingMixin:
             if c.get("edit"):
                 _f, src, segs, _t = self.media(c, job, cancel)
                 render_opts = self._clip_render_opts(c, render_opts)
+            from dataclasses import replace
+            render_opts = replace(render_opts, broll=self._broll_of(c))
             an = self.framing(c, cancel, job)
             style = self.style_for(c, job)
             engine.render_x_clip(src, segs, c["start"], c["end"], c["title"] or "", out, render_opts, cancel,

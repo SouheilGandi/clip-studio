@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from ... import styles
+from ...finishing import VIDEO_TYPES
 from ..context import IMAGE_TYPES, AppContext, guard
 from ..models import MusicSource, AssetSource, AssetData
 
@@ -20,10 +21,14 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         import hashlib
         src = Path(body.path.strip('"'))
         ext = src.suffix.lower()
-        if not src.is_file() or ext not in IMAGE_TYPES:
-            raise HTTPException(400, "pick a PNG, JPG or WEBP image")
+        if not src.is_file() or ext not in IMAGE_TYPES and ext not in VIDEO_TYPES:
+            raise HTTPException(400, "pick a PNG, JPG or WEBP image, or an MP4, MOV, WEBM or MKV video")
         queue.assets.mkdir(parents=True, exist_ok=True)
-        name = hashlib.sha1(src.read_bytes()).hexdigest()[:16] + ext
+        h = hashlib.sha1()
+        with src.open("rb") as f:   # videos can be large: hash in blocks
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        name = h.hexdigest()[:16] + ext
         if not (queue.assets / name).exists():
             shutil.copy2(src, queue.assets / name)
         return {"file": name}
@@ -49,7 +54,7 @@ def register(app: FastAPI, ctx: AppContext) -> None:
         p = queue.assets / Path(name).name
         if not p.is_file():
             raise HTTPException(404, "asset not found")
-        return FileResponse(p, media_type=IMAGE_TYPES.get(p.suffix.lower(), "image/png"))
+        return FileResponse(p, media_type=IMAGE_TYPES.get(p.suffix.lower()) or VIDEO_TYPES.get(p.suffix.lower(), "image/png"))
 
     @app.get("/music")
     def list_music():

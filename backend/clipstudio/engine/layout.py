@@ -38,6 +38,7 @@ class RenderOptions:
     cam: Optional[dict] = None    # split mode: webcam box in the source, {x, y, w, h} as 0-1 fractions
     split: float = 0.4            # split mode: share of the height given to the webcam
     overlays: list = field(default_factory=list)  # images: {path, x, y (centre 0-1), w (0-1), opacity, s, e}
+    broll: list = field(default_factory=list)     # b-roll over the clip: finishing.clean_broll items + "path"
     # manual framing from the preview, None = automatic. face/center: centre of the 9:16 window
     # in the source (0-1) + zoom; blur: x = part of the video shown, y = its height on screen,
     # zoom = its width (1 = full width); split: the gameplay panel's window

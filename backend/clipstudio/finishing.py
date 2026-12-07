@@ -8,6 +8,10 @@ Per-clip settings live in the clip layout (they belong to that clip only):
     mute     bool       no original sound (music and sound effects stay)
     texts    [{text, x, y, size, color, bg, font, s, e}]  text boxes; x, y = centre (0-1),
              s / e = seconds from the clip start (like images), None = the whole clip
+    broll    [{file, s, e, mode, x, y, w, from}]  b-roll: a video or picture from the app's assets
+             over the clip from s to e (seconds from the clip start); mode "full" fills the frame,
+             "window" is a small box with centre x, y and width w (0-1); `from` = where the
+             b-roll video starts. Its own sound is not used; it gets the clip's colour.
 Campaign-wide settings live in the caption style (styles.DEFAULT_STYLE): brightness, contrast,
 saturation (-100..100), color_filter, voice_clean.
 
@@ -23,6 +27,9 @@ SPEED_MIN, SPEED_MAX = 0.5, 2.0
 VOL_MAX = 2.0
 FREEZE_MAX = 5.0
 TEXT_MAX = 12
+BROLL_MAX = 12
+VIDEO_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4", ".webm": "video/webm",
+               ".mkv": "video/x-matroska"}
 
 
 def _num(v, lo: float, hi: float, default: float) -> float:
@@ -65,7 +72,65 @@ def clean(d: dict) -> dict:
                  "e": None if x.get("e") in (None, "") else round(_num(x["e"], 0, 1e6, 0), 2)}
             texts.append(t)
         out["texts"] = texts
+    if isinstance(d.get("broll"), list):
+        out["broll"] = clean_broll(d["broll"])
     return out
+
+
+def clean_broll(items: list) -> list[dict]:
+    out = []
+    for x in items[:BROLL_MAX]:
+        if not isinstance(x, dict) or not x.get("file"):
+            continue
+        s = round(_num(x.get("s"), 0, 1e6, 0), 2)
+        e = round(_num(x.get("e"), 0, 1e6, s + 3), 2)
+        if e - s < 0.2:
+            continue
+        out.append({"file": Path(str(x["file"])).name, "s": s, "e": e,
+                    "mode": "window" if x.get("mode") == "window" else "full",
+                    "x": round(_num(x.get("x"), 0, 1, 0.5), 4), "y": round(_num(x.get("y"), 0, 1, 0.3), 4),
+                    "w": round(_num(x.get("w"), 0.15, 1, 0.45), 4),
+                    "from": round(_num(x.get("from"), 0, 1e6, 0), 2)})
+    return sorted(out, key=lambda b: b["s"])
+
+
+def is_video(path) -> bool:
+    return Path(str(path)).suffix.lower() in VIDEO_TYPES
+
+
+def broll_chain(top: str, items: list[dict], to_out: Callable[[float], float], dur: float, first_input: int,
+                colour: str, size: tuple[int, int], origin: tuple[int, int] = (0, 0)) -> tuple[list[str], str, str]:
+    """ffmpeg inputs and filter_complex text that lay each b-roll (with "path") over [top].
+    Returns (input args, chain, new top). A short b-roll video loops to fill its time."""
+    fw, fh = size
+    ox, oy = origin   # where the video area starts in the frame (the X version has a headline bar)
+    args: list[str] = []
+    parts: list[str] = []
+    cur, n = top, first_input
+    for i, b in enumerate(items):
+        p = b.get("path")
+        if not p or not Path(p).exists():
+            continue
+        a, z = max(0.0, to_out(float(b["s"]))), min(dur, to_out(float(b["e"])))
+        if z - a < 0.1:
+            continue
+        ln = z - a
+        if is_video(p):
+            args += ["-stream_loop", "-1", "-ss", f"{float(b.get('from') or 0):.3f}", "-t", f"{ln:.3f}", "-i", str(p)]
+        else:
+            args += ["-loop", "1", "-t", f"{ln:.3f}", "-i", str(p)]
+        if b.get("mode") == "window":
+            w = max(16, int(fw * float(b["w"]))) // 2 * 2
+            fit = f"scale={w}:-2"
+            x, y = f"{ox + float(b['x']) * fw:.0f}-w/2", f"{oy + float(b['y']) * fh:.0f}-h/2"
+        else:
+            fit = f"scale={fw}:{fh}:force_original_aspect_ratio=increase,crop={fw}:{fh}"
+            x, y = str(ox), str(oy)
+        col = f",{colour}" if colour else ""
+        parts.append(f"[{n}:v]{fit},setsar=1{col},format=yuv420p,setpts=PTS-STARTPTS+{a:.3f}/TB[br{i}]")
+        parts.append(f"[{cur}][br{i}]overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{a:.3f},{z:.3f})'[bo{i}]")
+        cur, n = f"bo{i}", n + 1
+    return args, ";".join(parts), cur
 
 
 def _hex(v, default: str) -> str:

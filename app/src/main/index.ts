@@ -177,12 +177,13 @@ const FILTERS: Record<string, Electron.FileFilter[]> = {
   python: [{ name: 'Python', extensions: ['exe', '*'] }],
   pdf: [{ name: 'PDF', extensions: ['pdf'] }],
   image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-  audio: [{ name: 'Music', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }]
+  audio: [{ name: 'Music', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }],
+  broll: [{ name: 'Videos and pictures', extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'png', 'jpg', 'jpeg', 'webp'] }]
 }
 
-ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio') => {
+ipcMain.handle('dialog:file', async (_e, kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio' | 'broll') => {
   const r = await dialog.showOpenDialog(win!, {
-    properties: kind === 'folder' ? ['openDirectory'] : kind === 'video' || kind === 'audio' ? ['openFile', 'multiSelections'] : ['openFile'],
+    properties: kind === 'folder' ? ['openDirectory'] : kind === 'video' || kind === 'audio' || kind === 'broll' ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: FILTERS[kind] ?? []
   })
   return r.canceled ? [] : r.filePaths
