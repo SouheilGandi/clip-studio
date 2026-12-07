@@ -11,9 +11,9 @@ from .. import problems
 
 
 # layout keys timed on a clip's own video: an edit's new moments make them meaningless
-EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep", "joins")
+EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep", "joins", "speeds", "volumes", "freezes")
 # layout keys that belong to one clip only and survive "apply layout to all"
-OWN_CUTS = ("cuts", "splits", "keep", "joins")
+OWN_CUTS = ("cuts", "splits", "keep", "joins", "speeds", "volumes", "freezes", "mute", "texts")
 
 
 class EditorMixin:
@@ -197,7 +197,9 @@ class EditorMixin:
                                                          **(render.pip or {}), **(lay.get("pip") or {})},
                   "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale),
                   "punches": lay.get("punches"),
-                  "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or [], "joins": lay.get("joins") or []}
+                  "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or [], "joins": lay.get("joins") or [],
+                  "speeds": lay.get("speeds") or [], "volumes": lay.get("volumes") or [],
+                  "freezes": lay.get("freezes") or [], "mute": bool(lay.get("mute")), "texts": lay.get("texts") or []}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]

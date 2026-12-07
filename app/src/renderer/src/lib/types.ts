@@ -241,6 +241,12 @@ export interface CaptionStyle {
   jump_style?: 'zoom' | 'cut' | 'fade'
   /** transition on the joins of parts you delete */
   join_transition?: JoinTransition
+  /** colour (-100..100) and filter, sound clean-up (finishing.py) */
+  brightness?: number
+  contrast?: number
+  saturation?: number
+  color_filter?: 'none' | 'warm' | 'cool' | 'bw' | 'vivid' | 'vintage'
+  voice_clean?: boolean
   motion: MotionMode
   sfx: SfxName
   sfx_volume: number
@@ -283,6 +289,15 @@ export interface ClipLayout {
   keep?: number[]
   /** transitions set by hand on joins: t = a time inside the cut */
   joins?: { t: number; tr: JoinTransition; d: number }[]
+  /** per piece (t = a time inside it): speed 0.5-2, original sound volume 0-2 */
+  speeds?: { t: number; k: number }[]
+  volumes?: { t: number; k: number }[]
+  /** freeze frames: hold the picture d seconds at source time t */
+  freezes?: { t: number; d: number }[]
+  /** no original sound (music and effects stay) */
+  mute?: boolean
+  /** text boxes: x, y centre 0-1, size px on 1080x1920, s / e seconds from the clip start */
+  texts?: { text: string; x: number; y: number; size: number; color: string; bg: string; font: string; s: number | null; e: number | null }[]
 }
 export interface Shot { id: string; a: number; b: number; auto: ShotMode; duo: [number, number, number, number][] | null }
 /** Framing analysis for the live preview: bars, shot cuts, tracked faces and the camera path. */
@@ -326,7 +341,11 @@ export interface ClipLook {
 }
 
 export interface StylePreset { id: string; label: string; style: CaptionStyle }
-export interface FontInfo { name: string; file: string }
+export interface FontInfo {
+  name: string; file: string
+  /** CSS px per .ass font size point: libass draws a font's whole line at the .ass size (styles.ass_scale) */
+  scale?: number
+}
 
 export interface Settings {
   work_dir: string

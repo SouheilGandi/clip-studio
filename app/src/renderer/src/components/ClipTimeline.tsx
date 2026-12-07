@@ -39,7 +39,7 @@ export const isCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y])
  */
 export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, manual, splits, selected,
   playheadRef, onTrim, onSeek, onSelect, onSplit, onRemoveSplit, onDelete, onRestore, onToggleAuto, onRestoreAll,
-  joins = [], selectedJoin = null, onJoin }: {
+  joins = [], selectedJoin = null, onJoin, speeds = [], freezes = [], outLen }: {
   start: number; end: number; duration: number; pad: number
   segments?: { s: number; e: number }[]
   /** automatic clean-up cuts (all of them, restored ones too) */
@@ -59,6 +59,11 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
   onRestore: (piece: Range) => void
   onToggleAuto: (cut: Range) => void
   onRestoreAll: () => void
+  /** piece speeds (marked on the piece) and freeze frames (a snowflake mark) */
+  speeds?: { t: number; k: number }[]
+  freezes?: { t: number; d: number }[]
+  /** length of the exported clip, with speed and freezes */
+  outLen?: number
   /** where kept pieces meet, with their transitions (lib/transitions.ts) */
   joins?: Join[]
   selectedJoin?: number | null
@@ -218,6 +223,20 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
               selectedJoin === i ? 'border-ink bg-ink' : j.tr !== 'cut' ? 'border-accent bg-accent' : 'border-ink/70 bg-panel-2')}
             style={{ left: pct((j.a + j.b) / 2) }} />
         ))}
+        {/* speed of a piece (shown at its start) and freeze frames */}
+        {pieces.map(([a, b]) => {
+          const sp = speeds.find((x) => x.t >= a - 1e-6 && x.t < b - 1e-6)
+          return sp && sp.k !== 1 && b > w0 && a < w1 ? (
+            <span key={`k${a}`} className="pointer-events-none absolute top-0.5 z-20 rounded bg-ink/80 px-1 text-[10px] font-semibold leading-4 text-bg"
+              style={{ left: `calc(${pct(Math.max(a, w0))} + 4px)` }}>{sp.k}x</span>
+          ) : null
+        })}
+        {freezes.filter((f) => f.t > w0 && f.t < w1).map((f) => (
+          <span key={`f${f.t}`} title={`Freeze frame, ${f.d.toFixed(1)} s`}
+            className="pointer-events-none absolute top-0 z-20 h-full w-0.5 -translate-x-1/2 bg-sky-400" style={{ left: pct(f.t) }}>
+            <span className="absolute left-1/2 top-0.5 -translate-x-1/2 text-[10px] leading-none">❄</span>
+          </span>
+        ))}
         {/* playhead */}
         <div ref={head} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_4px_rgba(0,0,0,0.8)]" />
       </div>
@@ -237,7 +256,9 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
           )}
           {hasChanges && <Button size="sm" variant="ghost" onClick={onRestoreAll} title="Remove every split and bring back everything you deleted or kept"><RotateCcw size={13} /> Reset cuts</Button>}
           <span className="font-medium tabular-nums" title="Length of the exported clip">
-            {cutLen > 0.05 ? <>{(Math.round(length * 10) / 10)}s → {Math.round((length - cutLen) * 10) / 10}s</> : <>{Math.round((end - start) * 10) / 10}s</>}
+            {outLen != null && Math.abs(outLen - (length - cutLen)) > 0.05
+              ? <>{(Math.round(length * 10) / 10)}s → {Math.round(outLen * 10) / 10}s</>
+              : cutLen > 0.05 ? <>{(Math.round(length * 10) / 10)}s → {Math.round((length - cutLen) * 10) / 10}s</> : <>{Math.round((end - start) * 10) / 10}s</>}
           </span>
         </div>
         <div className="flex items-center gap-1">

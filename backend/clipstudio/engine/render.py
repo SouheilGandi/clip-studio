@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
-from .. import motion, reframe, styles
+from .. import finishing, motion, reframe, styles
 from .layout import RenderOptions, _clamp, _even, _follows, _out_segments, camera_commands, plan_shots, seg_chain
 from .overlays import hook_emoji_spec, image_chain, image_specs, logo_spec, progress_chain, with_watermark
 from .proc import Cancelled, OUT_H, OUT_W, _run, has_audio, probe_duration, probe_fps
@@ -140,6 +140,23 @@ def _encode(cmd: list, audio: list, opts: RenderOptions, out_path: Path, cancel:
         (out / part).unlink(missing_ok=True)
 
 
+def _retime(path: Path, speeds: list, freezes: list, opts: RenderOptions, fps: float,
+            cancel: Callable[[], bool]) -> None:
+    """Speed changes and freeze frames, as a last pass over the finished clip (finishing.retime)."""
+    tmp = path.with_name(f"_{path.stem}_timed.mp4")
+    run = lambda cmd: _run(cmd, cancel)  # noqa: E731
+    try:
+        try:
+            finishing.retime(path, tmp, speeds, freezes, video_encoder(opts), run, fps, has_audio(path))
+        except RuntimeError:
+            if video_encoder(opts)[1] != "h264_nvenc":
+                raise
+            finishing.retime(path, tmp, speeds, freezes, video_encoder(opts, allow_gpu=False), run, fps, has_audio(path))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _working_copy(src: Path, s: float, dur: float, tmp: Path, opts: RenderOptions, cancel: Callable[[], bool]) -> None:
     """Near-lossless copy of [s, s + dur] of the source, so the final encode is the only one
     that costs quality."""
@@ -228,6 +245,15 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         def local(t: float) -> float:
             return (styles.remap_time(t, s, keeps) if keeps else t) - s
         dur_out = e - s
+        # finishing: speed / volume of pieces, freeze frames, text boxes (finishing.py)
+        lay = cuts or {}
+        def to_out(rng):
+            return [(oa, ob, k) for a, b, k in rng for oa, ob in finishing.out_ranges(a, b, keeps, s, local)]
+        speeds_out = to_out(finishing.piece_values(start, end, lay.get("splits"), lay.get("speeds")))
+        vols_out = to_out(finishing.piece_values(start, end, lay.get("splits"), lay.get("volumes")))
+        freezes_out = [(round(local(float(f["t"])), 3), float(f["d"])) for f in lay.get("freezes") or []
+                       if inside(float(f["t"])) and start <= float(f["t"]) <= end]
+        texts = lay.get("texts") or []
         pts = [local(p) for p in (punches or []) if inside(p)] if style.get("motion", "off") in motion.ZOOM else []
         pts = [p for p in pts if 0 <= p < dur_out - 0.2]
         spoken = [{"s": local(w["s"]), "e": local(w["e"])} for w in words if w["e"] > s and w["s"] < e]
@@ -241,6 +267,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
             from .. import edits
             ass = edits.add_cards(ass, [{**c, "t": local(c["t"]) + s} for c in cards if inside(c["t"])], s,
                                   font=style.get("title_font") or opts.font)
+        ass = finishing.add_texts(ass, texts, lambda rel: local(start + rel), dur_out, (OUT_W, OUT_H),
+                                  style.get("title_font") or opts.font)
         (out / ass_name).write_text(ass, encoding="utf-8")
         if opts.upscale and upscaler is not None:
             if upscale_video(tmp, upscaler, cancel):  # the picture is now twice as big: same fractions, more pixels
@@ -276,27 +304,39 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         else:
             layout = chains[0]
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
-        subs = f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark or cards) else "null"
+        subs = (f"ass={ass_name}{fontsdir}" if (opts.captions or (title and opts.title) or opts.watermark or cards or texts)
+                else "null")
         specs = image_specs(opts, lambda rel: local(start + rel))
         spec = hook_emoji_spec(hook_emojis, style, out / f"_{stem}_emoji.png", bool(hook_words))
         if spec:
             specs.append(spec)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
-        zchain, top = motion.zoom_chain("base", pts, style.get("motion", "off"), fps, OUT_W, OUT_H, jump)
+        colour = finishing.color_filter(style)
+        cchain, top = (f"[base]{colour}[col]", "col") if colour else ("", "base")
+        zchain, top = motion.zoom_chain(top, pts, style.get("motion", "off"), fps, OUT_W, OUT_H, jump)
         chain, top = image_chain(top, specs, 1)
         pchain, top = progress_chain(top, style, dur)
-        graph = layout + "".join(";" + x for x in (zchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
+        graph = layout + "".join(";" + x for x in (cchain, zchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
         amap = ["-map", "0:a?"]
         extra = []
+        sound = has_audio(tmp)
+        orig = "0:a"
+        afilter = finishing.audio_filter(lay, style, vols_out) if sound else ""
+        if afilter:
+            graph += f";[0:a]{afilter}[orig]"
+            orig = "orig"
+            amap = ["-map", "[orig]"]
         if bed is not None:
             k = 1 + len(specs)
             extra = ["-i", bed_name]
-            graph += (f";[0:a][{k}:a]amix=inputs=2:duration=first:dropout_transition=0,volume=2[aout]"
-                      if has_audio(tmp) else f";[{k}:a]anull[aout]")
+            graph += (f";[{orig}][{k}:a]amix=inputs=2:duration=first:dropout_transition=0,volume=2[aout]"
+                      if sound else f";[{k}:a]anull[aout]")
             amap = ["-map", "[aout]"]
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, *extra, "-filter_complex", graph,
                "-map", "[v]", *amap, "-shortest"]
         _encode(cmd, audio, opts, out_path, cancel)
+        if speeds_out or freezes_out:
+            _retime(out_path, speeds_out, freezes_out, opts, fps, cancel)
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
@@ -345,8 +385,23 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         _working_copy(src, s, e - s, tmp, opts, cancel)
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         words = [w for seg in segs for w in seg.get("words", [])]
+        s_end = e
         _keeps, chunks, e, _jump = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks,
                                              cancel, src, cuts)
+        lay = cuts or {}
+
+        def local(t: float) -> float:
+            return (styles.remap_time(t, s, _keeps) if _keeps else t) - s
+
+        def inside(t: float) -> bool:
+            return s <= t <= s_end if _keeps is None else any(a <= t <= b for a, b in _keeps)
+
+        def to_out(rng):
+            return [(oa, ob, k) for a, b, k in rng for oa, ob in finishing.out_ranges(a, b, _keeps, s, local)]
+        speeds_out = to_out(finishing.piece_values(start, end, lay.get("splits"), lay.get("speeds")))
+        vols_out = to_out(finishing.piece_values(start, end, lay.get("splits"), lay.get("volumes")))
+        freezes_out = [(round(local(float(f["t"])), 3), float(f["d"])) for f in lay.get("freezes") or []
+                       if inside(float(f["t"])) and start <= float(f["t"]) <= end]
         W, H = reframe.probe_size(tmp)
         bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
@@ -355,7 +410,8 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         (out / ass_name).write_text(with_watermark(styles.build_x_ass(chunks, s, e, headline, style, lay, opts.captions),
                                                    opts, (X_W, X_H), style), encoding="utf-8")
         bar = "0x" + str(style.get("title_bg") or "#FFFFFF").lstrip("#")
-        graph = (f"[0:v]crop={bw}:{bh}:{bx}:{by},split[a][b];"
+        colour = finishing.color_filter(style)
+        graph = (f"[0:v]crop={bw}:{bh}:{bx}:{by}{',' + colour if colour else ''},split[a][b];"
                  f"[a]scale=270:338:force_original_aspect_ratio=increase,crop=270:338,gblur=sigma=14,"
                  f"eq=brightness=-0.18,scale={X_W}:{X_H}[bg];"
                  f"[b]scale={lay['vw']}:{lay['vh']}:flags=lanczos[fg];"
@@ -371,10 +427,15 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
             graph += ";" + lchain
         fontsdir = f":fontsdir={_filter_path(fonts, out)}" if fonts else ""
         graph += f";[{top}]ass={ass_name}{fontsdir},setsar=1[v]"
+        afilter = finishing.audio_filter(lay, style, vols_out) if has_audio(tmp) else ""
+        if afilter:
+            graph += f";[0:a]{afilter}[orig]"
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", tmp.name, *images, "-filter_complex", graph,
-               "-map", "[v]", "-map", "0:a?", *(["-shortest"] if logo else [])]
+               "-map", "[v]", "-map", "[orig]" if afilter else "0:a?", *(["-shortest"] if logo else [])]
         audio = ["-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
         _encode(cmd, audio, opts, out_path, cancel)
+        if speeds_out or freezes_out:
+            _retime(out_path, speeds_out, freezes_out, opts, probe_fps(out_path) or 30.0, cancel)
     finally:
         tmp.unlink(missing_ok=True)
         (out / ass_name).unlink(missing_ok=True)
