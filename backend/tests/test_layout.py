@@ -111,7 +111,8 @@ def test_cut_silences_and_fillers_on_render(tmp_path, sample_video, monkeypatch)
                         '[{"start": 0.5, "end": 8, "title": "", "score": 50}]')
     # the plan itself: filler word, the long pause (with margins), and the silent tail
     cuts = styles.cut_ranges(segs[0]["words"], 0.5, 8, True, True)
-    assert cuts == [(1.1, 1.5), (2.12, 4.88), (6.32, 8)]
+    assert cuts == [(1.1, 1.5), (2.25, 4.75), (6.45, 8)]   # gentle: pauses over 1 s, 0.25 s room
+    assert styles.cut_ranges(segs[0]["words"], 0.5, 8, True, False, "normal") == [(2.2, 4.8), (6.4, 8)]
     app = api.create_app(home=tmp_path / "home")
     with TestClient(app) as client:
         client.put("/settings", json={"work_dir": str(tmp_path / "work"),
@@ -124,7 +125,7 @@ def test_cut_silences_and_fillers_on_render(tmp_path, sample_video, monkeypatch)
         client.patch(f"/clips/{clip['id']}", json={"render": True, "style": {"cut_silence": True, "cut_fillers": True}})
         clip = _wait_clips(client, jid)[0]
         assert clip["status"] == "ready", clip
-        assert 2.4 < engine.probe_duration(clip["path"]) < 3.0
+        assert 2.7 < engine.probe_duration(clip["path"]) < 3.4
 
 
 def test_framing_endpoint_and_campaign_layout(tmp_path, sample_video, monkeypatch):

@@ -81,3 +81,78 @@ def test_edit_style_captions_and_apply_to_campaign(tmp_path, sample_video, monke
         _wait_clips(client, jid)
         assert not client.get(f"/clips/{a['id']}/look").json()["edited"]
         assert Path(client.get(f"/jobs/{jid}").json()["clips"][0]["path"]).exists()
+
+
+# ----------------------------------------------------------------- cutting (full editor, PR 1)
+def _loud(t0, db, hop=0.05):
+    return {"t0": t0, "hop": hop, "db": db}
+
+
+def test_pause_cut_waits_for_the_word_to_really_end():
+    from clipstudio import styles
+    # the transcript says "hey" ends at 1.0, but its sound lasts until 1.4; then silence until 3.0
+    words = [{"w": "hey", "s": 0.5, "e": 1.0}, {"w": "you", "s": 3.0, "e": 3.5}]
+    db = [-20.0] * 28 + [-60.0] * 32 + [-20.0] * 20   # 0-1.4 loud, 1.4-3.0 quiet, 3.0-4.0 loud
+    loud = _loud(0.0, db)
+    words_only = styles.cut_ranges(words, 0.0, 4.0, True, False, "gentle")
+    checked = styles.cut_ranges(words, 0.0, 4.0, True, False, "gentle", loud)
+    assert words_only == [(1.25, 2.75)]
+    assert checked == [(1.65, 2.75)]   # starts 0.25 s after the sound stops, not mid-word
+
+
+def test_pause_with_a_laugh_inside_is_split_and_flat_audio_falls_back_to_words():
+    from clipstudio import styles
+    words = [{"w": "so", "s": 0.0, "e": 0.5}, {"w": "yeah", "s": 6.0, "e": 6.5}]
+    # quiet 0.5-2.5, a laugh 2.5-3.5 (not in the transcript), quiet 3.5-6.0
+    db = [-20.0] * 10 + [-60.0] * 40 + [-25.0] * 20 + [-60.0] * 50 + [-20.0] * 20
+    cuts = styles.cut_ranges(words, 0.0, 7.0, True, False, "gentle", _loud(0.0, db))
+    assert cuts == [(0.75, 2.25), (3.75, 5.75)]   # the laugh stays
+    flat = _loud(0.0, [-30.0] * 140)
+    assert styles.cut_ranges(words, 0.0, 7.0, True, False, "gentle", flat) == [(0.75, 5.75)]
+
+
+def test_short_blip_does_not_break_a_pause():
+    from clipstudio import styles
+    words = [{"w": "a", "s": 0.0, "e": 0.5}, {"w": "b", "s": 3.0, "e": 3.5}]
+    db = [-20.0] * 10 + [-60.0] * 20 + [-20.0] * 2 + [-60.0] * 28 + [-20.0] * 20
+    assert styles.cut_ranges(words, 0.0, 4.0, True, False, "gentle", _loud(0.0, db)) == [(0.75, 2.75)]
+
+
+def test_strength_levels():
+    from clipstudio import styles
+    words = [{"w": "a", "s": 0.0, "e": 1.0}, {"w": "b", "s": 1.7, "e": 2.5}, {"w": "c", "s": 3.0, "e": 4.0}]
+    assert styles.cut_ranges(words, 0.0, 4.0, True, False, "gentle") == []
+    assert styles.cut_ranges(words, 0.0, 4.0, True, False, "normal") == [(1.2, 1.5)]
+    assert styles.cut_ranges(words, 0.0, 4.0, True, False, "tight") == [(1.15, 1.55), (2.65, 2.85)]
+    assert styles.clean_style({"silence_strength": "wild"}) == {"silence_strength": "gentle"}
+
+
+def test_clip_cuts_mixes_hand_cuts_and_restored_cuts():
+    from clipstudio import styles
+    words = [{"w": "a", "s": 0.0, "e": 1.0}, {"w": "b", "s": 3.0, "e": 4.0}, {"w": "c", "s": 6.0, "e": 9.0}]
+    style = {"cut_silence": True}
+    assert styles.clip_cuts(words, 0, 9, style) == [(1.25, 2.75), (4.25, 5.75)]
+    # restore the second pause, delete 7-8 by hand (a cut in the middle of the clip)
+    assert styles.clip_cuts(words, 0, 9, style, manual=[[7, 8]], keep=[5.0]) == [(1.25, 2.75), (7.0, 8.0)]
+    # hand cuts outside the range are clamped; too much cut leaves only the hand cuts
+    assert styles.clip_cuts(words, 0, 9, {}, manual=[[-3, 0.5], [8.5, 20]]) == [(0.0, 0.5), (8.5, 9.0)]
+    assert styles.clip_cuts(words, 0, 9, {}, manual=[[0, 8.5]]) == []
+
+
+def test_deleted_words_leave_the_captions():
+    from clipstudio import styles
+    chunk = {"s": 0.0, "e": 3.0, "text": "one two three",
+             "words": [{"w": "one", "s": 0.0, "e": 1.0}, {"w": "two", "s": 1.0, "e": 2.0}, {"w": "three", "s": 2.0, "e": 3.0}]}
+    keeps = styles.keep_ranges(0.0, 3.0, [(1.0, 2.0)])
+    out = styles.remap_chunks([chunk], 0.0, keeps, False)
+    assert out[0]["text"] == "one three"
+    assert [w["s"] for w in out[0]["words"]] == [0.0, 1.0]
+
+
+def test_layout_keeps_cuts_splits_and_restored():
+    from clipstudio import engine
+    lay = engine.clean_layout({"mode": "center", "cuts": [[5, 6], [1, 1.01], "x", [2, 3]], "splits": [3, 1.5, 3],
+                               "keep": [4.2]})
+    assert lay["cuts"] == [[2.0, 3.0], [5.0, 6.0]]
+    assert lay["splits"] == [1.5, 3.0] and lay["keep"] == [4.2]
+    assert "cuts" not in engine.clean_layout({"mode": "center", "cuts": [[1, 2]]}, per_clip=False)

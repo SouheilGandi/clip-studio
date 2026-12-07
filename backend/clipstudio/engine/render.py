@@ -14,6 +14,7 @@ from .upscale import upscale_video
 
 
 _NVENC: Optional[bool] = None
+JOIN_FADE = 0.015   # s of audio fade out + in at each cut (30 ms in all)
 
 
 def nvenc_available() -> bool:
@@ -66,11 +67,16 @@ def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: C
     """Keep only `keeps` (seconds from the start of `cut`) and join them: the clean-up cuts."""
     audio = has_audio(cut)
     parts, labels = [], []
+    n = len(keeps)
     for i, (a, b) in enumerate(keeps):
         parts.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
         labels.append(f"[v{i}]")
         if audio:
-            parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            # a few ms of fade on each side of every join: no click where the pieces meet
+            fade = min(JOIN_FADE, (b - a) / 3)
+            fades = ((f",afade=t=in:st=0:d={fade:.3f}" if i > 0 else "")
+                     + (f",afade=t=out:st={b - a - fade:.3f}:d={fade:.3f}" if i < n - 1 else ""))
+            parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS{fades}[a{i}]")
             labels.append(f"[a{i}]")
     graph = ";".join(parts) + f";{''.join(labels)}concat=n={len(keeps)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else "")
     _run(["ffmpeg", "-y", "-loglevel", "error", "-i", cut, "-filter_complex", graph, "-map", "[v]",
@@ -105,10 +111,16 @@ def _working_copy(src: Path, s: float, dur: float, tmp: Path, opts: RenderOption
 
 
 def _clean_up(tmp: Path, joined: Path, words: list, s: float, e: float, style: dict, chunks: list,
-              cancel: Callable[[], bool]) -> tuple[Optional[list], list, float]:
-    """Cut filler words / long pauses out of the working copy (in place) and move the caption
-    chunks onto the shorter clip. Returns (kept source ranges or None, chunks, new end)."""
-    cuts = styles.cut_ranges(words, s, e, bool(style.get("cut_silence")), bool(style.get("cut_fillers")))
+              cancel: Callable[[], bool], src: Optional[Path] = None,
+              cuts_doc: Optional[dict] = None) -> tuple[Optional[list], list, float]:
+    """Cut filler words / long pauses and the parts you deleted (`cuts_doc` = the clip layout's
+    {cuts, keep}) out of the working copy (in place) and move the caption chunks onto the
+    shorter clip. Returns (kept source ranges or None, chunks, new end)."""
+    cuts_doc = cuts_doc or {}
+    loud = None
+    if style.get("cut_silence") and src is not None:
+        loud = motion.loud_grid(src, s, e, styles.LOUD_HOP)
+    cuts = styles.clip_cuts(words, s, e, style, loud, cuts_doc.get("cuts"), cuts_doc.get("keep"))
     if not cuts:
         return None, chunks, e
     keeps = styles.keep_ranges(s, e, cuts)
@@ -123,7 +135,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
                 style: Optional[dict] = None, captions: Optional[list] = None,
                 fonts: Optional[Path] = None, analysis: Optional[dict] = None,
                 upscaler: Optional[Path] = None, punches: Optional[list] = None,
-                music: Optional[Path] = None, cards: Optional[list] = None) -> Path:
+                music: Optional[Path] = None, cards: Optional[list] = None,
+                cuts: Optional[dict] = None) -> Path:
     """Cut [start, end] from src into a 1080x1920 captioned clip at out_path.
 
     `style` is a resolved caption style (styles.resolve_style), `captions` the user's edited
@@ -131,7 +144,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
     the framing analysis (reframe.analyse) of a stretch covering the clip, made here if missing,
     `upscaler` the folder for the Real-ESRGAN tool (opts.upscale), `punches` the zoom punch
     times (source seconds, style["motion"]) and `music` the background music file.
-    `cards` are an edit's number cards [{t, text}] (edits.cards, source seconds)."""
+    `cards` are an edit's number cards [{t, text}] (edits.cards, source seconds).
+    `cuts` is the clip's {cuts, keep}: parts deleted by hand, automatic cuts restored."""
     from dataclasses import replace
     out = out_path.parent
     out.mkdir(parents=True, exist_ok=True)
@@ -164,7 +178,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
         words = [w for seg in segs for w in seg.get("words", [])]
-        keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_joined.mp4", words, s, e, style, chunks, cancel)
+        keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_joined.mp4", words, s, e, style, chunks, cancel,
+                                     src, cuts)
         dur = e - s
         # motion & sound on the clip's own timeline (after the clean-up cuts)
         def inside(t: float) -> bool:
@@ -273,7 +288,8 @@ def x_layout(src_w: int, src_h: int, headline: str, style: dict) -> dict:
 def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_path: Path,
                   opts: RenderOptions, cancel: Callable[[], bool] = lambda: False,
                   style: Optional[dict] = None, captions: Optional[list] = None,
-                  fonts: Optional[Path] = None, analysis: Optional[dict] = None) -> Path:
+                  fonts: Optional[Path] = None, analysis: Optional[dict] = None,
+                  cuts: Optional[dict] = None) -> Path:
     """The X version of a clip: a 4:5 "headline post". The hook title sits in a bar on top
     (the campaign's hook title colours), the full uncropped video below it, the captions in the
     space under the video. Same cut, same captions and same clean-up cuts as the vertical clip."""
@@ -288,7 +304,8 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         _working_copy(src, s, e - s, tmp, opts, cancel)
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         words = [w for seg in segs for w in seg.get("words", [])]
-        _keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks, cancel)
+        _keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks, cancel,
+                                      src, cuts)
         W, H = reframe.probe_size(tmp)
         bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
