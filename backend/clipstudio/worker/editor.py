@@ -13,7 +13,7 @@ from .. import problems
 # layout keys timed on a clip's own video: an edit's new moments make them meaningless
 EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep", "joins", "speeds", "volumes", "freezes")
 # layout keys that belong to one clip only and survive "apply layout to all"
-OWN_CUTS = ("cuts", "splits", "keep", "joins", "speeds", "volumes", "freezes", "mute", "texts")
+OWN_CUTS = ("cuts", "splits", "keep", "joins", "speeds", "volumes", "freezes", "mute", "texts", "broll")
 
 
 class EditorMixin:
@@ -199,7 +199,8 @@ class EditorMixin:
                   "punches": lay.get("punches"),
                   "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or [], "joins": lay.get("joins") or [],
                   "speeds": lay.get("speeds") or [], "volumes": lay.get("volumes") or [],
-                  "freezes": lay.get("freezes") or [], "mute": bool(lay.get("mute")), "texts": lay.get("texts") or []}
+                  "freezes": lay.get("freezes") or [], "mute": bool(lay.get("mute")), "texts": lay.get("texts") or [],
+                  "broll": lay.get("broll") or []}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]
