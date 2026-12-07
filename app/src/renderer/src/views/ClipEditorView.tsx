@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowLeft, Blend, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
-  Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, Redo2, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
+  Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, Redo2, RotateCcw, Scissors, Sparkles, Type, Undo2, Wand2, X
 } from 'lucide-react'
 import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, JoinTransition, Loudness, Overlay, Segment, SilenceStrength, Transition, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -27,6 +27,8 @@ import { LayoutPanel } from '@/components/editor/LayoutPanel'
 import { LivePreview } from '@/components/editor/LivePreview'
 import { MotionPanel } from '@/components/editor/MotionPanel'
 import { StylePanel } from '@/components/editor/StylePanel'
+import { ColorPanel, PiecePanel, SoundPanel, TextPanel } from '@/components/editor/FinishingPanels'
+import { outLength } from '@/lib/finishing'
 import { autoCuts, clipCuts, isRestored, paddedRange, rechunk, SILENCE } from '@/lib/captions'
 import { MotionPreview, pickMusic } from '@/lib/motion'
 
@@ -35,13 +37,14 @@ interface Doc {
   start: number; end: number; title: string
   style: CaptionStyle; lines: CaptionLine[]; layout: ClipLayout; overlays: Overlay[]
 }
-type Tab = 'clip' | 'transitions' | 'style' | 'captions' | 'layout' | 'images' | 'motion' | 'post'
+type Tab = 'clip' | 'transitions' | 'style' | 'captions' | 'text' | 'layout' | 'images' | 'motion' | 'post'
 
 const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'clip', label: 'Clip', icon: Scissors },
   { id: 'transitions', label: 'Transitions', icon: Blend },
   { id: 'style', label: 'Style', icon: Palette },
   { id: 'captions', label: 'Captions', icon: Captions },
+  { id: 'text', label: 'Text', icon: Type },
   { id: 'layout', label: 'Layout', icon: LayoutPanelTop },
   { id: 'images', label: 'Images', icon: ImageIcon },
   { id: 'motion', label: 'Motion', icon: Music },
@@ -486,7 +489,9 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const playheadRef = useRef(0)
   const [selPiece, setSelPiece] = useState<Range | null>(null)
   const [wordSel, setWordSel] = useState<[number, number] | null>(null)
-  useEffect(() => { setSelPiece(null); setWordSel(null) }, [clipId])
+  const [selText, setSelText] = useState<number | null>(null)
+  useEffect(() => { setSelPiece(null); setWordSel(null); setSelText(null) }, [clipId])
+  const setFinish = (p: Partial<ClipLayout>, key: string) => doc && change({ layout: { ...doc.layout, ...p } }, key)
   const setCuts = (p: Partial<Pick<ClipLayout, 'cuts' | 'splits' | 'keep' | 'joins'>>, key = 'cuts') => {
     if (!doc) return
     change({ layout: { ...doc.layout, ...p } }, key)
@@ -687,6 +692,14 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                       </p>
                     )}
                   </div>
+                  <div className="border-t border-line pt-4">
+                    <PiecePanel layout={doc.layout} start={doc.start} end={doc.end} playhead={() => playheadRef.current} onLayout={setFinish}
+                      piece={(() => {
+                        const ps = piecesOf(doc.start, doc.end, doc.layout.splits)
+                        const hit = selPiece && ps.find((p) => Math.abs(p[0] - selPiece[0]) < 0.01 && Math.abs(p[1] - selPiece[1]) < 0.01)
+                        return hit ?? (ps.length === 1 ? ps[0] : null)
+                      })()} />
+                  </div>
                   <div className="space-y-2 border-t border-line pt-4">
                     <span className="text-xs font-semibold">Cut by text</span>
                     <CutTextPanel words={clipWords} cuts={cuts} selection={wordSel} onSelection={setWordSel}
@@ -726,6 +739,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                 )}
                 {tab === 'style' && <>
                   <StylePanel style={doc.style} onChange={changeStyle} presets={presets} fonts={fonts} />
+                  <div className="border-t border-line pt-4"><ColorPanel style={doc.style} onChange={changeStyle} /></div>
                   <div className="flex flex-wrap gap-2 border-t border-line pt-4">
                     <Button size="sm" disabled={!!busy} onClick={applyEverywhere} title="Use this look for every clip, including future ones">
                       {busy === 'apply' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Apply to all clips in this {look.campaign_id ? 'campaign' : 'project'}
@@ -764,6 +778,12 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     musicFiles={musicFiles} onMusicFiles={loadMusic} musicFile={musicFile}
                     onApplyAll={applyEverywhere} applying={busy === 'apply'} />
                 )}
+                {tab === 'motion' && <SoundPanel style={doc.style} layout={doc.layout} onStyle={changeStyle} onLayout={setFinish} />}
+                {tab === 'text' && (
+                  <TextPanel texts={doc.layout.texts ?? []} selected={selText} onSelect={setSelText} fonts={fonts}
+                    onChange={(t) => setFinish({ texts: t }, 'texts')} clipLength={doc.end - doc.start}
+                    at={() => playheadRef.current - doc.start} />
+                )}
                 {tab === 'post' && <PlatformsPanel api={api} clip={clip} job={job ?? null} tick={tick} />}
               </>}
             </div>
@@ -779,8 +799,10 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
                   framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview} playheadRef={playheadRef} joins={{ joins, keeps }}
+                  onTexts={tab === 'text' ? (t) => change({ layout: { ...doc.layout, texts: t } }, 'drag-text') : undefined}
+                  selectedText={selText} onSelectText={setSelText}
                   onTime={tab === 'layout' || tab === 'motion' ? setPreviewTime : undefined}
-                  onLayout={tab === 'images' ? undefined : (l) => {
+                  onLayout={tab === 'images' || tab === 'text' ? undefined : (l) => {
                     change({ layout: l }, 'reframe')
                     if (pickFace && l.subject) { setPickFace(false); toast('Following that person.') }
                   }} />
@@ -797,6 +819,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     onRemoveSplit={(t) => setCuts({ splits: (doc.layout.splits ?? []).filter((x) => x !== t) }, 'split')}
                     onToggleAuto={toggleAuto} joins={joins} selectedJoin={tab === 'transitions' ? selJoin : null}
                     onJoin={(i) => { setTab('transitions'); setSelJoin(i) }}
+                    speeds={doc.layout.speeds} freezes={doc.layout.freezes} outLen={outLength(keeps, doc.layout, doc.start, doc.end)}
                     onRestoreAll={() => { setCuts({ cuts: [], splits: [], keep: [], joins: [] }, 'reset-cuts'); setSelPiece(null) }} />
                 </div>
               </>

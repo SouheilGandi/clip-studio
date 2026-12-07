@@ -8,6 +8,8 @@ import { followPointer } from '@/lib/drag'
 import { isFiller, paddedRange, splitHook, wordsOf } from '@/lib/captions'
 import { MOTION, MotionPreview, zoomAt } from '@/lib/motion'
 import { Join, joinLook } from '@/lib/transitions'
+import { cssColor, TextBox, valueAt } from '@/lib/finishing'
+import { useFonts } from '@/components/editor/hooks'
 
 const LOGO_MARGIN = 48
 
@@ -100,7 +102,8 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
 }
 
 export function LivePreview({ api, media, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
-  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef, joins }: {
+  layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef, joins,
+  onTexts, selectedText = null, onSelectText }: {
   api: Api; media: Media; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -118,13 +121,22 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   playheadRef?: React.MutableRefObject<number>
   /** the clip's joins and kept pieces: a hint of each transition and the jump-cut zoom */
   joins?: { joins: Join[]; keeps: [number, number][] }
+  /** set to move the text boxes (layout.texts) with the mouse */
+  onTexts?: (t: TextBox[]) => void
+  selectedText?: number | null; onSelectText?: (i: number | null) => void
 }) {
   const playhead = useRef(playheadRef)
   playhead.current = playheadRef
+  // the export's text (libass) is smaller than a CSS font of the same size: scale each font like it
+  const fontList = useFonts(api)
+  const fz = (name: string) => fontList.find((f) => f.name === name)?.scale ?? 1
   const cutsRef = useRef(cuts)
   cutsRef.current = cuts
-  const live = useRef({ layout, framing, pickFace })
-  live.current = { layout, framing, pickFace }
+  const live = useRef({ layout, framing, pickFace, start, end })
+  live.current = { layout, framing, pickFace, start, end }
+  // a freeze frame being held: the video waits, paused, until `until` (performance.now ms)
+  const hold = useRef<{ until: number; t: number } | null>(null)
+  const prevTT = useRef(-1)
   const video = useRef<HTMLVideoElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [t, setT] = useState(start)
@@ -212,6 +224,21 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         // skip what the export will cut (pauses, filler words)
         const cut = cutsRef.current.find(([a, b]) => tt >= a && tt < b - 0.02)
         if (cut) { seek(cut[1]); tt = cut[1] }
+        // speed and volume of the piece under the playhead, freeze frames (finishing.retime)
+        const { layout: L, start: cs, end: ce } = live.current
+        const inside = tt >= cs && tt <= ce
+        const rate = inside ? valueAt(cs, ce, L.splits, L.speeds, tt) : 1
+        if (Math.abs(v.playbackRate - rate) > 1e-3) v.playbackRate = rate
+        const vol = L.mute ? 0 : Math.min(1, inside ? valueAt(cs, ce, L.splits, L.volumes, tt) : 1)
+        if (Math.abs(v.volume - vol) > 1e-3) v.volume = vol
+        const h = hold.current
+        if (h) {
+          if (performance.now() >= h.until) { hold.current = null; v.play().catch(() => {}) }
+        } else if (!v.paused && prevTT.current >= 0 && tt > prevTT.current && tt - prevTT.current < 0.5) {
+          const f = (L.freezes ?? []).find((x) => x.t > prevTT.current && x.t <= tt)
+          if (f) { hold.current = { until: performance.now() + f.d * 1000, t: f.t }; v.pause() }
+        }
+        prevTT.current = tt
         if (playhead.current) playhead.current.current = tt
         if (tt !== drawn.current || dirty.current) {
           drawn.current = tt
@@ -368,6 +395,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const toggle = () => {
     const v = video.current
     if (!v) return
+    if (hold.current) { hold.current = null; setPlaying(false); return }
     if (v.paused) {
       const at = now()
       if (at < s0 || at >= s1) seek(s0)
@@ -436,7 +464,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   const capPos = seamPos ?? style.position
   const capStyle: React.CSSProperties = {
     fontFamily: `"${style.font}", sans-serif`,
-    fontSize: style.size * k,
+    fontSize: style.size * k * fz(style.font),
     color: style.color,
     textTransform: style.uppercase ? 'uppercase' : 'none',
     WebkitTextStroke: !style.box && style.outline ? `${style.outline * 2 * k}px ${style.outline_color}` : undefined,
@@ -457,9 +485,9 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         {/* kept in the page (not display:none) so the browser keeps decoding frames in step with the sound */}
         <video ref={video} src={jobProxy ? api.fileUrl(jobProxy.url) : useOriginal ? media.source : undefined} preload="auto" muted={false}
           className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" playsInline onLoadedMetadata={onLoaded}
-          onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} />
+          onPause={() => { if (!hold.current) setPlaying(false) }} onPlay={() => setPlaying(true)} />
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
-          style={{ ...jl.css, transform: `scale(${(motion && motion.mode !== 'off' ? zoomAt(motion.mode, motion.punches, t) : 1) * jl.zoom})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` }}
+          style={{ ...jl.css, filter: [cssColor(style), jl.css.filter].filter(Boolean).join(' ') || undefined, transform: `scale(${(motion && motion.mode !== 'off' ? zoomAt(motion.mode, motion.punches, t) : 1) * jl.zoom})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` }}
           className={cn('absolute inset-0 h-full w-full', pickFace ? 'cursor-crosshair' : onLayout ? 'cursor-grab active:cursor-grabbing' : '')} />
         {jl.veil && jl.veilOpacity > 0.01 && <div className="pointer-events-none absolute inset-0" style={{ background: jl.veil, opacity: jl.veilOpacity }} />}
         {line && (
@@ -480,7 +508,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         {showTitle && hook.words && (
           <div className="pointer-events-none absolute inset-x-0 flex justify-center" style={{ top: (style.title_position / 100) * height }}>
             <span style={{
-              fontFamily: `"${style.title_font}", sans-serif`, fontSize: style.title_size * k, color: style.title_color,
+              fontFamily: `"${style.title_font}", sans-serif`, fontSize: style.title_size * k * fz(style.title_font), color: style.title_color,
               background: style.title_bg, padding: `${10 * k}px ${18 * k}px`, maxWidth: (OUT_W - 160) * k, textAlign: 'center', lineHeight: 1.15
             }}>{hook.words}</span>
           </div>
@@ -513,7 +541,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
           <div className="pointer-events-none absolute inset-x-0 flex -translate-y-1/2 justify-center"
             style={{ top: (look.watermark.pos === 'top' ? 0.045 : 0.86) * height }}>
             <span style={{
-              fontFamily: `"${style.font}", sans-serif`, fontSize: Math.max(14, OUT_H * look.watermark.size) * k,
+              fontFamily: `"${style.font}", sans-serif`, fontSize: Math.max(14, OUT_H * look.watermark.size) * k * fz(style.font),
               color: '#fff', opacity: look.watermark.opacity, letterSpacing: 1 * k, lineHeight: 1,
               WebkitTextStroke: `${Math.max(1, (OUT_H * look.watermark.size) / 14) * k}px #000`, paintOrder: 'stroke fill'
             }}>{look.watermark.text}</span>
@@ -530,10 +558,18 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
               onChange={(n) => onOverlays?.(overlays.map((x, j) => (j === i ? n : x)))} />
           )
         })}
+        {(layout.texts ?? []).map((tb, i) => {
+          const rel = t - start
+          const visible = (tb.s == null || rel >= tb.s) && (tb.e == null || rel <= tb.e)
+          if (!visible && !onTexts) return null
+          return <TextBoxView key={i} tb={tb} k={k} scale={fz(tb.font || style.title_font)} width={width} height={height} dim={!visible} font={tb.font || style.title_font}
+            selected={selectedText === i} editable={!!onTexts} onSelect={() => onSelectText?.(i)}
+            onChange={(n) => onTexts?.((layout.texts ?? []).map((x, j) => (j === i ? n : x)))} />
+        })}
         {card && (
           <div className="pointer-events-none absolute inset-x-0 flex -translate-y-1/2 justify-center" style={{ top: 0.36 * height }}>
             <span key={card.t} className="animate-[cs-card_240ms_ease-out]" style={{
-              fontFamily: `"${style.title_font}", sans-serif`, fontWeight: 900, fontSize: 0.085 * OUT_H * k, color: '#fff',
+              fontFamily: `"${style.title_font}", sans-serif`, fontWeight: 900, fontSize: 0.085 * OUT_H * k * fz(style.title_font), color: '#fff',
               WebkitTextStroke: `${Math.max(2, 10 * k)}px #000`, paintOrder: 'stroke fill', lineHeight: 1
             }}>{card.text}</span>
           </div>
@@ -551,7 +587,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
             </span>
           </div>
         )}
-        {!playing && !onOverlays && !pickFace && (
+        {!playing && !onOverlays && !onTexts && !pickFace && (
           <button onClick={toggle} className={cn('absolute inset-0 grid place-items-center bg-black/10 cursor-pointer', onLayout && 'pointer-events-none')}>
             <span className="grid h-11 w-11 place-items-center rounded-full bg-black/60"><Play size={18} className="text-white" /></span>
           </button>
@@ -624,6 +660,32 @@ function OverlayImg({ src, o, width, height, selected, editable, dim, onSelect, 
           className="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-accent" />
       )}
     </div>
+  )
+}
+
+/** A free text box (layout.texts), drawn like the export's .ass box; drag to move it. */
+function TextBoxView({ tb, k, scale, width, height, font, selected, editable, dim, onSelect, onChange }: {
+  tb: TextBox; k: number; scale: number; width: number; height: number; font: string; selected: boolean; editable: boolean; dim: boolean
+  onSelect: () => void; onChange: (t: TextBox) => void
+}) {
+  const drag = (e: React.PointerEvent) => {
+    if (!editable) return
+    e.preventDefault(); e.stopPropagation()
+    onSelect()
+    const x0 = e.clientX, y0 = e.clientY, st = { ...tb }
+    const clamp = (v: number) => Math.round(Math.min(0.97, Math.max(0.03, v)) * 1000) / 1000
+    followPointer((ev) => onChange({ ...st, x: clamp(st.x + (ev.clientX - x0) / width), y: clamp(st.y + (ev.clientY - y0) / height) }))
+  }
+  return (
+    <div onPointerDown={drag} className={cn('absolute whitespace-pre text-center', editable ? 'cursor-move' : 'pointer-events-none',
+      selected && editable && 'outline outline-2 outline-offset-2 outline-accent')}
+      style={{
+        left: tb.x * width, top: tb.y * height, transform: 'translate(-50%, -50%)', opacity: dim ? 0.35 : 1,
+        fontFamily: `"${font}", sans-serif`, fontSize: tb.size * k * scale, color: tb.color, lineHeight: 1.15,
+        background: tb.bg || undefined, padding: tb.bg ? `${4 * k}px ${14 * k}px` : undefined, borderRadius: tb.bg ? 4 * k : undefined,
+        WebkitTextStroke: tb.bg ? undefined : `${4 * k}px #000`, paintOrder: 'stroke fill',
+        textShadow: tb.bg ? undefined : `${2 * k}px ${2 * k}px 0 rgba(0,0,0,0.5)`
+      }}>{tb.text}</div>
   )
 }
 

@@ -137,6 +137,8 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
         if isinstance(d.get("joins"), list):
             from ..transitions import clean_joins
             out["joins"] = clean_joins(d["joins"])
+        from ..finishing import clean as clean_finishing
+        out.update(clean_finishing(d))
         for k in ("splits", "keep"):
             if isinstance(d.get(k), list):
                 out[k] = sorted({round(max(0.0, float(x)), 3) for x in d[k][:300] if isinstance(x, (int, float))})
