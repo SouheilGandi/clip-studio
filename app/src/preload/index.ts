@@ -7,7 +7,7 @@ const desktop = {
   setConfig: (cfg: Record<string, unknown>) => ipcRenderer.invoke('config:set', cfg),
   openPath: (p: string): Promise<string> => ipcRenderer.invoke('shell:open', p),
   openLog: (): Promise<string> => ipcRenderer.invoke('shell:log'),
-  pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio'): Promise<string[]> => ipcRenderer.invoke('dialog:file', kind),
+  pickFiles: (kind: 'video' | 'python' | 'folder' | 'pdf' | 'image' | 'audio' | 'broll'): Promise<string[]> => ipcRenderer.invoke('dialog:file', kind),
   /** Full path of a file dropped onto the window. */
   pathForFile: (file: File): string => webUtils.getPathForFile(file),
   /** Posting window for a queued post: upload page with the clip attached and the caption typed. */

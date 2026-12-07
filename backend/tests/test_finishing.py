@@ -78,3 +78,57 @@ def test_render_with_finishing(tmp_path, sample_video, monkeypatch):
         assert abs(engine.probe_duration(clip["path"]) - 8.0) < 0.3
         look = client.get(f"/clips/{clip['id']}/look").json()
         assert look["layout"]["texts"][0]["text"] == "Hello" and look["layout"]["speeds"] == [{"t": 4.0, "k": 2.0}]
+
+
+def _pixel(path, t, x, y):
+    """RGB of one pixel of the frame at t (x, y as 0-1 fractions)."""
+    import subprocess
+    out = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+                          "-vf", f"crop=2:2:iw*{x}:ih*{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True, check=True).stdout
+    return tuple(out[:3])
+
+
+def test_clean_broll():
+    b = F.clean({"broll": [{"file": "../x/a.mp4", "s": 2, "e": 5, "mode": "window", "w": 5},
+                           {"file": "b.png", "s": 3, "e": 3.1}, {"s": 1, "e": 4}]})["broll"]
+    assert b == [{"file": "a.mp4", "s": 2.0, "e": 5.0, "mode": "window", "x": 0.5, "y": 0.3, "w": 1.0, "from": 0.0}]
+
+
+def test_render_with_broll(tmp_path, sample_video, monkeypatch):
+    import subprocess
+    from PIL import Image
+    from conftest import FAKE_SEGS
+    red = tmp_path / "red.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=640x360:r=25:d=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(red)], check=True)
+    green = tmp_path / "green.png"
+    Image.new("RGB", (200, 200), (0, 255, 0)).save(green)
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **k: (FAKE_SEGS, 12.0, "en", "cpu"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "available", lambda s: (True, "fake"))
+    monkeypatch.setattr(router.PROVIDERS["claude"], "complete", lambda p, s: '[{"start": 1, "end": 9, "title": "", "score": 50}]')
+    app = api.create_app(home=tmp_path / "home")
+    with TestClient(app) as client:
+        client.put("/settings", json={"work_dir": str(tmp_path / "work"),
+                                      "render": {"preset": "ultrafast", "encoder": "x264", "mode": "center", "pad": 0}})
+        jid = client.post("/jobs", json={"sources": [str(sample_video)]}).json()["ids"][0]
+        clip = _wait_clips(client, jid)[0]
+        rv = client.post("/assets", json={"path": str(red)}).json()["file"]
+        gi = client.post("/assets", json={"path": str(green)}).json()["file"]
+        assert rv.endswith(".mp4") and client.get(f"/assets/{rv}").headers["content-type"] == "video/mp4"
+        r = client.patch(f"/clips/{clip['id']}", json={"render": True, "layout": {"mode": "center", "mute": True, "broll": [
+            {"file": rv, "s": 1, "e": 5, "mode": "full"},
+            {"file": gi, "s": 6, "e": 7.5, "mode": "window", "x": 0.5, "y": 0.5, "w": 0.3}]}})
+        assert r.status_code == 200, r.text
+        clip = _wait_clips(client, jid)[0]
+        assert clip["status"] == "ready", clip
+        p = clip["path"]
+        assert abs(engine.probe_duration(p) - 8.0) < 0.3
+        r0, g0, b0 = _pixel(p, 3.5, 0.1, 0.1)      # the 2 s red video loops over its 4 s
+        assert r0 > 200 and g0 < 60 and b0 < 60
+        assert _pixel(p, 6.5, 0.5, 0.5)[1] > 200   # green window in the middle...
+        assert _pixel(p, 6.5, 0.05, 0.05)[1] < 200 or _pixel(p, 6.5, 0.05, 0.05)[0] > 60  # ...not over the whole frame
+        assert _pixel(p, 0.5, 0.1, 0.1) != _pixel(p, 3.5, 0.1, 0.1)  # nothing before it starts
+        x = client.post(f"/clips/{clip['id']}/x-version?headline=true").json()["path"]
+        r1, g1, b1 = _pixel(x, 3.5, 0.5, 0.25)   # inside the video area
+        assert r1 > 200 and g1 < 60 and b1 < 60

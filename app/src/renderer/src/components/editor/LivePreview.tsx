@@ -1,7 +1,7 @@
 /** The live 9:16 preview: draws the layout on a canvas and the captions, title, logo and overlays on top, like the export. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Pause, Play } from 'lucide-react'
-import { Api, Media, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, Framing, Overlay } from '@/lib/api'
+import { Api, BRoll, Media, CaptionLine, CaptionStyle, ClipLayout, ClipLook, Frame, Framing, Overlay } from '@/lib/api'
 import { facesAt, fillWindow, fitGeometry, FIT_ZOOM, gameWindow, OUT_H, OUT_W, Spec, specAt, Src, Win } from '@/lib/framing'
 import { cn, fmtTime } from '@/lib/utils'
 import { followPointer } from '@/lib/drag'
@@ -103,7 +103,7 @@ function drawLayout(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, layout: 
 
 export function LivePreview({ api, media, campaignId, logoVersion, start, end, title, look, style, captions, width = 270,
   layout, overlays, onOverlays, selectedOverlay, onSelectOverlay, cuts = [], framing = null, onLayout, pickFace = false, onTime, motion, seekRef, playheadRef, joins,
-  onTexts, selectedText = null, onSelectText }: {
+  onTexts, selectedText = null, onSelectText, onBroll, selectedBroll = null, onSelectBroll }: {
   api: Api; media: Media; campaignId: number | null; logoVersion?: number
   start: number; end: number; title: string; look: ClipLook; style: CaptionStyle; captions: CaptionLine[]; width?: number
   layout: ClipLayout; overlays: Overlay[]; onOverlays?: (o: Overlay[]) => void
@@ -124,6 +124,9 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
   /** set to move the text boxes (layout.texts) with the mouse */
   onTexts?: (t: TextBox[]) => void
   selectedText?: number | null; onSelectText?: (i: number | null) => void
+  /** set to move b-roll windows (layout.broll) with the mouse */
+  onBroll?: (b: BRoll[]) => void
+  selectedBroll?: number | null; onSelectBroll?: (i: number | null) => void
 }) {
   const playhead = useRef(playheadRef)
   playhead.current = playheadRef
@@ -489,6 +492,16 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
         <canvas ref={canvas} width={cw} height={ch} onClick={onCanvasClick} onPointerDown={onPointerDown}
           style={{ ...jl.css, filter: [cssColor(style), jl.css.filter].filter(Boolean).join(' ') || undefined, transform: `scale(${(motion && motion.mode !== 'off' ? zoomAt(motion.mode, motion.punches, t) : 1) * jl.zoom})`, transformOrigin: `50% ${MOTION.zoomY * 100}%` }}
           className={cn('absolute inset-0 h-full w-full', pickFace ? 'cursor-crosshair' : onLayout ? 'cursor-grab active:cursor-grabbing' : '')} />
+        {(layout.broll ?? []).map((b, i) => {
+          const rel = t - start
+          const visible = rel >= b.s && rel < b.e
+          // a window being placed stays visible (dimmed); full-screen b-roll only shows in its time
+          if (!visible && !(onBroll && b.mode === 'window' && selectedBroll === i)) return null
+          return <BRollView key={`${b.file}-${i}`} api={api} b={b} rel={rel} playing={playing && visible} dim={!visible}
+            rate={rel + start >= start && rel + start <= end ? valueAt(start, end, layout.splits, layout.speeds, t) : 1}
+            filter={cssColor(style)} width={width} height={height} selected={selectedBroll === i} editable={!!onBroll}
+            onSelect={() => onSelectBroll?.(i)} onChange={(n) => onBroll?.((layout.broll ?? []).map((x, j) => (j === i ? n : x)))} />
+        })}
         {jl.veil && jl.veilOpacity > 0.01 && <div className="pointer-events-none absolute inset-0" style={{ background: jl.veil, opacity: jl.veilOpacity }} />}
         {line && (
           <div className="pointer-events-none absolute flex -translate-y-1/2 justify-center text-center" style={{ top: capStyle.top, left: capStyle.left, right: capStyle.right }}>
@@ -587,7 +600,7 @@ export function LivePreview({ api, media, campaignId, logoVersion, start, end, t
             </span>
           </div>
         )}
-        {!playing && !onOverlays && !onTexts && !pickFace && (
+        {!playing && !onOverlays && !onTexts && !onBroll && !pickFace && (
           <button onClick={toggle} className={cn('absolute inset-0 grid place-items-center bg-black/10 cursor-pointer', onLayout && 'pointer-events-none')}>
             <span className="grid h-11 w-11 place-items-center rounded-full bg-black/60"><Play size={18} className="text-white" /></span>
           </button>
@@ -659,6 +672,50 @@ function OverlayImg({ src, o, width, height, selected, editable, dim, onSelect, 
         <span onPointerDown={(e) => drag(e, 'size')}
           className="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-accent" />
       )}
+    </div>
+  )
+}
+
+/** One b-roll (layout.broll) over the preview, kept in step with the clip like the export. */
+function BRollView({ api, b, rel, playing, rate, filter, width, height, selected, editable, dim, onSelect, onChange }: {
+  api: Api; b: BRoll; rel: number; playing: boolean; rate: number; filter: string; width: number; height: number
+  selected: boolean; editable: boolean; dim: boolean; onSelect: () => void; onChange: (b: BRoll) => void
+}) {
+  const v = useRef<HTMLVideoElement>(null)
+  const video = /\.(mp4|mov|m4v|webm|mkv)$/i.test(b.file)
+  useEffect(() => {
+    const el = v.current
+    if (!el) return
+    // where the export is in the b-roll: from `from`, then looping the whole file (ffmpeg -stream_loop)
+    const into = Math.max(0, rel - b.s)
+    const d = el.duration
+    let want = b.from + into
+    if (d && isFinite(d) && want >= d) want = d - b.from > 0.05 ? (into - (d - b.from)) % d : 0
+    if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
+    if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate
+    if (playing && el.paused) el.play().catch(() => {})
+    else if (!playing && !el.paused) el.pause()
+  })
+  const win = b.mode === 'window'
+  const drag = (e: React.PointerEvent) => {
+    if (!editable) return
+    e.preventDefault(); e.stopPropagation()
+    onSelect()
+    if (!win) return
+    const x0 = e.clientX, y0 = e.clientY, st = { ...b }
+    const clamp = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000
+    followPointer((ev) => onChange({ ...st, x: clamp(st.x + (ev.clientX - x0) / width), y: clamp(st.y + (ev.clientY - y0) / height) }))
+  }
+  const style: React.CSSProperties = win
+    ? { left: b.x * width, top: b.y * height, width: b.w * width, transform: 'translate(-50%, -50%)' }
+    : { left: 0, top: 0, width, height }
+  const media = win ? 'block h-auto w-full' : 'block h-full w-full object-cover'
+  return (
+    <div onPointerDown={drag} className={cn('absolute', editable ? (win ? 'cursor-move' : 'cursor-pointer') : 'pointer-events-none',
+      selected && editable && 'outline outline-2 outline-accent')} style={{ ...style, opacity: dim ? 0.4 : 1, filter: filter || undefined }}>
+      {video
+        ? <video ref={v} src={api.assetUrl(b.file)} muted playsInline preload="auto" className={media} />
+        : <img src={api.assetUrl(b.file)} alt="" draggable={false} className={media} />}
     </div>
   )
 }

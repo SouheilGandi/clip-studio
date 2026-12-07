@@ -136,9 +136,15 @@ class FramingMixin:
                 fields["split"] = float(lay["split"])
         fields["overlays"] = [{**o, "path": str(self.assets / Path(o["file"]).name)}
                               for o in (c.get("overlays") or []) if o.get("file")]
+        fields["broll"] = self._broll_of(c)
         if c.get("edit"):
             fields["pad"] = 0.0
         return replace(base, **fields)
+
+    def _broll_of(self, c: dict) -> list[dict]:
+        """The clip's b-roll with each file's path in the assets folder."""
+        return [{**b, "path": str(self.assets / Path(b["file"]).name)}
+                for b in ((c.get("layout") or {}).get("broll") or []) if b.get("file")]
 
     def detect_cam(self, cid: int) -> dict:
         c = self.db.clip(cid)
