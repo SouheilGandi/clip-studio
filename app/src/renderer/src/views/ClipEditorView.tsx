@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle, ArrowLeft, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
+  AlertTriangle, ArrowLeft, Blend, Captions, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Film,
   Image as ImageIcon, Layers, LayoutPanelTop, Loader2, MessageSquareText, Music, Palette, Redo2, RotateCcw, Scissors, Sparkles, Undo2, Wand2, X
 } from 'lucide-react'
-import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, Loudness, Overlay, Segment, SilenceStrength, editTotal } from '@/lib/api'
+import { ACTIVE, Api, CaptionLine, CaptionStyle, Clip, ClipEdit, ClipLayout, ClipLook, EditKind, EditPart, Framing, Job, JoinTransition, Loudness, Overlay, Segment, SilenceStrength, Transition, editTotal } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { CLIP_STATUS } from '@/lib/status'
 import { toast } from '@/lib/toast'
@@ -19,6 +19,8 @@ import { KindToggle, MomentStrip, editProblem, newPart } from '@/components/Mome
 import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
 import { Choice } from '@/components/editor/controls'
 import { CutTextPanel, wordCut } from '@/components/editor/CutTextPanel'
+import { TransitionsPanel } from '@/components/editor/TransitionsPanel'
+import { Join, joinPlan, keepRanges } from '@/lib/transitions'
 import { useFonts, usePresets } from '@/components/editor/hooks'
 import { ImagesPanel } from '@/components/editor/ImagesPanel'
 import { LayoutPanel } from '@/components/editor/LayoutPanel'
@@ -33,10 +35,11 @@ interface Doc {
   start: number; end: number; title: string
   style: CaptionStyle; lines: CaptionLine[]; layout: ClipLayout; overlays: Overlay[]
 }
-type Tab = 'clip' | 'style' | 'captions' | 'layout' | 'images' | 'motion' | 'post'
+type Tab = 'clip' | 'transitions' | 'style' | 'captions' | 'layout' | 'images' | 'motion' | 'post'
 
 const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'clip', label: 'Clip', icon: Scissors },
+  { id: 'transitions', label: 'Transitions', icon: Blend },
   { id: 'style', label: 'Style', icon: Palette },
   { id: 'captions', label: 'Captions', icon: Captions },
   { id: 'layout', label: 'Layout', icon: LayoutPanelTop },
@@ -452,6 +455,26 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const cuts = useMemo(() => (doc && look
     ? clipCuts(auto, ...paddedRange(doc.start, doc.end, look.pad), doc.layout.cuts ?? [], doc.layout.keep ?? [])
     : []), [auto, doc?.layout.cuts, doc?.layout.keep, doc?.start, doc?.end, look]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the joins between kept pieces, each with its transition (transitions.plan)
+  const keeps = useMemo(() => (doc && look ? keepRanges(...paddedRange(doc.start, doc.end, look.pad), cuts) : []),
+    [cuts, doc?.start, doc?.end, look]) // eslint-disable-line react-hooks/exhaustive-deps
+  const joins = useMemo(() => (doc ? joinPlan(keeps, doc.layout.cuts ?? [], doc.style, doc.layout.joins ?? []) : []),
+    [keeps, doc?.layout.cuts, doc?.style, doc?.layout.joins]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [selJoin, setSelJoin] = useState<number | null>(null)
+  useEffect(() => { setSelJoin(null) }, [clipId])
+  const setJoin = (j: Join, tr: JoinTransition, d: number) => {
+    if (!doc) return
+    const rest = (doc.layout.joins ?? []).filter((x) => !(j.a - 0.05 <= x.t && x.t <= j.b + 0.05))
+    setCuts({ joins: [...rest, { t: Math.round((j.a + j.b) / 2 * 1000) / 1000, tr, d: Math.round(d * 100) / 100 }].sort((a, b) => a.t - b.t) }, 'join')
+  }
+  const setAllJoins = (tr: JoinTransition, d: number) =>
+    setCuts({ joins: joins.map((j) => ({ t: Math.round((j.a + j.b) / 2 * 1000) / 1000, tr, d })) }, 'join')
+  const setEditTransition = (i: number, tr: Transition, d: number) => clip?.edit && act('edit-tr', async () => {
+    await save()
+    const parts = clip.edit!.parts.map((p, k) => (k === i ? { ...p, tr, d } : p))
+    await api.editClip(clipId, { edit: { kind: clip.edit!.kind, parts } })
+    await loadJob(clip.job_id)
+  })
   const autoShown = auto.filter((c) => !isRestored(c, doc?.layout.keep))
   const autoLen = autoShown.reduce((n, [a, b]) => n + b - a, 0)
   const span = doc && look ? (([a, b]) => b - a)(paddedRange(doc.start, doc.end, look.pad)) : 0
@@ -464,7 +487,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
   const [selPiece, setSelPiece] = useState<Range | null>(null)
   const [wordSel, setWordSel] = useState<[number, number] | null>(null)
   useEffect(() => { setSelPiece(null); setWordSel(null) }, [clipId])
-  const setCuts = (p: Partial<Pick<ClipLayout, 'cuts' | 'splits' | 'keep'>>, key = 'cuts') => {
+  const setCuts = (p: Partial<Pick<ClipLayout, 'cuts' | 'splits' | 'keep' | 'joins'>>, key = 'cuts') => {
     if (!doc) return
     change({ layout: { ...doc.layout, ...p } }, key)
   }
@@ -694,6 +717,13 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   )}
                   <p className="border-t border-line pt-4 text-[11px] text-muted">Trim, split and delete on the timeline under the preview. Shortcuts: Space or K play / pause · J L 1 s back / forward · ← → 2 s · , . 0.1 s · S split · Delete delete piece or words · Ctrl+Z undo · Ctrl+Shift+Z redo · Shift+← → previous / next clip · A approve · R reject</p>
                 </>}
+                {tab === 'transitions' && (
+                  <TransitionsPanel joins={joins} style={doc.style} onStyle={changeStyle} onJoin={setJoin}
+                    selected={selJoin} onSelect={setSelJoin} onSeek={(t) => seekPreview.current?.(t)} onAllJoins={setAllJoins}
+                    onResetJoins={(doc.layout.joins ?? []).length ? () => setCuts({ joins: [] }, 'join') : null}
+                    editParts={clip.edit?.parts ?? null} onEditPart={setEditTransition}
+                    onApplyAll={applyEverywhere} applying={busy === 'apply'} campaign={!!look.campaign_id} />
+                )}
                 {tab === 'style' && <>
                   <StylePanel style={doc.style} onChange={changeStyle} presets={presets} fonts={fonts} />
                   <div className="flex flex-wrap gap-2 border-t border-line pt-4">
@@ -748,7 +778,7 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                   layout={viewLayout ?? doc.layout} overlays={doc.overlays}
                   onOverlays={tab === 'images' ? (o) => change({ overlays: o }, 'drag-overlay') : undefined}
                   selectedOverlay={selOverlay} onSelectOverlay={setSelOverlay} cuts={cuts}
-                  framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview} playheadRef={playheadRef}
+                  framing={framing} pickFace={pickFace && tab === 'layout'} motion={motion} seekRef={seekPreview} playheadRef={playheadRef} joins={{ joins, keeps }}
                   onTime={tab === 'layout' || tab === 'motion' ? setPreviewTime : undefined}
                   onLayout={tab === 'images' ? undefined : (l) => {
                     change({ layout: l }, 'reframe')
@@ -765,8 +795,9 @@ export function ClipEditorView({ api, jobs, list, clipId, logoVersion, tick, onO
                     onSeek={(t) => seekPreview.current?.(t)}
                     onSelect={setSelPiece} onSplit={splitAtPlayhead} onDelete={deletePiece} onRestore={restoreRange}
                     onRemoveSplit={(t) => setCuts({ splits: (doc.layout.splits ?? []).filter((x) => x !== t) }, 'split')}
-                    onToggleAuto={toggleAuto}
-                    onRestoreAll={() => { setCuts({ cuts: [], splits: [], keep: [] }, 'reset-cuts'); setSelPiece(null) }} />
+                    onToggleAuto={toggleAuto} joins={joins} selectedJoin={tab === 'transitions' ? selJoin : null}
+                    onJoin={(i) => { setTab('transitions'); setSelJoin(i) }}
+                    onRestoreAll={() => { setCuts({ cuts: [], splits: [], keep: [], joins: [] }, 'reset-cuts'); setSelPiece(null) }} />
                 </div>
               </>
             ) : (

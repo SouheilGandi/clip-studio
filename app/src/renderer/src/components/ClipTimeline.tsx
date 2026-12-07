@@ -3,6 +3,7 @@ import { Minus, Plus, RotateCcw, Scissors, Trash2, Undo } from 'lucide-react'
 import { cn, fmtTime } from '@/lib/utils'
 import { followPointer } from '@/lib/drag'
 import { Button } from '@/components/ui/button'
+import { JOIN_TRANSITIONS, Join } from '@/lib/transitions'
 
 type Range = [number, number]
 const ROOM = 15 // seconds of extra room shown on each side of the clip
@@ -37,7 +38,8 @@ export const isCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y])
  * timeline, hatched, and come back with a click; so do the automatic pause / filler cuts (red).
  */
 export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, manual, splits, selected,
-  playheadRef, onTrim, onSeek, onSelect, onSplit, onRemoveSplit, onDelete, onRestore, onToggleAuto, onRestoreAll }: {
+  playheadRef, onTrim, onSeek, onSelect, onSplit, onRemoveSplit, onDelete, onRestore, onToggleAuto, onRestoreAll,
+  joins = [], selectedJoin = null, onJoin }: {
   start: number; end: number; duration: number; pad: number
   segments?: { s: number; e: number }[]
   /** automatic clean-up cuts (all of them, restored ones too) */
@@ -57,6 +59,10 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
   onRestore: (piece: Range) => void
   onToggleAuto: (cut: Range) => void
   onRestoreAll: () => void
+  /** where kept pieces meet, with their transitions (lib/transitions.ts) */
+  joins?: Join[]
+  selectedJoin?: number | null
+  onJoin?: (i: number) => void
 }) {
   const bar = useRef<HTMLDivElement>(null)
   const head = useRef<HTMLDivElement>(null)
@@ -203,6 +209,14 @@ export function ClipTimeline({ start, end, duration, pad, segments, auto, keep, 
             <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-ink group-hover:bg-bad" />
             <span className="absolute left-1/2 top-0 h-2 w-3 -translate-x-1/2 rounded-b-sm bg-ink group-hover:bg-bad" />
           </button>
+        ))}
+        {/* joins: a dot on each place two pieces meet; filled when it has a transition, click to choose one */}
+        {joins.filter((j) => j.a > w0 && j.a < w1).map((j, i) => (
+          <button key={`j${j.a}`} onClick={() => onJoin?.(i)}
+            title={`Join ${i + 1}: ${JOIN_TRANSITIONS.find((o) => o.id === j.tr)?.label ?? 'Cut'}${j.zoom ? ' (zoomed in after)' : ''}. Click to change the transition`}
+            className={cn('absolute bottom-0.5 z-20 h-3.5 w-3.5 -translate-x-1/2 rotate-45 rounded-[3px] border-2 cursor-pointer hover:scale-125',
+              selectedJoin === i ? 'border-ink bg-ink' : j.tr !== 'cut' ? 'border-accent bg-accent' : 'border-ink/70 bg-panel-2')}
+            style={{ left: pct((j.a + j.b) / 2) }} />
         ))}
         {/* playhead */}
         <div ref={head} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_4px_rgba(0,0,0,0.8)]" />

@@ -11,9 +11,9 @@ from .. import problems
 
 
 # layout keys timed on a clip's own video: an edit's new moments make them meaningless
-EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep")
+EDIT_TIMED = ("punches", "shots", "cuts", "splits", "keep", "joins")
 # layout keys that belong to one clip only and survive "apply layout to all"
-OWN_CUTS = ("cuts", "splits", "keep")
+OWN_CUTS = ("cuts", "splits", "keep", "joins")
 
 
 class EditorMixin:
@@ -41,7 +41,16 @@ class EditorMixin:
             if not c.get("edit"):
                 raise ValueError("this clip is not an edit")
             new = edits.clean({**c["edit"], **edit}, self.sources(job or {})[2], default_tr=self.default_transition(job))
-            if new["parts"] != c["edit"]["parts"] or new["kind"] != c["edit"]["kind"]:
+            same_moments = ([(p["s"], p["e"], p.get("job")) for p in new["parts"]]
+                            == [(p["s"], p["e"], p.get("job")) for p in c["edit"]["parts"]])
+            if same_moments and new["kind"] == c["edit"]["kind"] and new["parts"] != c["edit"]["parts"]:
+                # only the transitions changed: keep the range (shortened if the edit is), captions and cuts
+                total = edits.total(new["parts"])
+                c = {**c, "edit": new}
+                self.db.update_clip(cid, edit=new, needs_render=1)
+                end = min(float(end if end is not None else c["end"]), total)
+                start = min(float(start if start is not None else c["start"]), max(0.0, end - 1))
+            elif new["parts"] != c["edit"]["parts"] or new["kind"] != c["edit"]["kind"]:
                 c = {**c, "edit": new}
                 start, end = 0.0, edits.total(new["parts"])
                 lay = dict(c.get("layout") or {})
@@ -188,7 +197,7 @@ class EditorMixin:
                                                          **(render.pip or {}), **(lay.get("pip") or {})},
                   "upscale": bool(lay.get("upscale") if lay.get("upscale") is not None else render.upscale),
                   "punches": lay.get("punches"),
-                  "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or []}
+                  "cuts": lay.get("cuts") or [], "splits": lay.get("splits") or [], "keep": lay.get("keep") or [], "joins": lay.get("joins") or []}
         # spoken words around the clip, so the editor can show the clean-up cuts live
         words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for seg in segs for w in seg.get("words", [])
                  if w["e"] > c["start"] - pad - 60 and w["s"] < c["end"] + pad + 60]

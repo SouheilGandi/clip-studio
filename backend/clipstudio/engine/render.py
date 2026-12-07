@@ -63,23 +63,61 @@ def thumbnail(video: Path, out: Path, at: float = 1.0, width: int = 360) -> Path
     return out
 
 
-def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: Callable[[], bool]) -> None:
-    """Keep only `keeps` (seconds from the start of `cut`) and join them: the clean-up cuts."""
+def apply_cuts(cut: Path, keeps: list[tuple[float, float]], out: Path, cancel: Callable[[], bool],
+               joins: Optional[list[dict]] = None) -> None:
+    """Keep only `keeps` (seconds from the start of `cut`) and join them: the clean-up cuts and
+    the parts deleted by hand. `joins` (transitions.plan, one per join) gives each join its
+    transition: the pieces on both sides borrow half of it from the cut part, so the clip keeps
+    its length. A plain cut gets a few ms of audio fade on each side, so it doesn't click."""
+    from .. import transitions
     audio = has_audio(cut)
-    parts, labels = [], []
     n = len(keeps)
+    joins = joins or [{"tr": "cut", "d": 0.0}] * (n - 1)
+    smooth = any(j["tr"] != "cut" for j in joins)
+    fps = (probe_fps(cut) or 30.0) if smooth else 0
+    # each piece, widened into the cut parts for the transitions next to it
+    ext = []
     for i, (a, b) in enumerate(keeps):
-        parts.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
-        labels.append(f"[v{i}]")
+        lead = joins[i - 1]["d"] / 2 if i > 0 and joins[i - 1]["tr"] != "cut" else 0.0
+        tail = joins[i]["d"] / 2 if i < n - 1 and joins[i]["tr"] != "cut" else 0.0
+        ext.append((a - lead, b + tail))
+    parts = []
+    norm = f",fps={fps:.4f},settb=AVTB,format=yuv420p" if smooth else ""
+    for i, (a, b) in enumerate(ext):
+        parts.append(f"[0:v]trim=start={max(0.0, a):.3f}:end={b:.3f},setpts=PTS-STARTPTS{norm}[v{i}]")
         if audio:
-            # a few ms of fade on each side of every join: no click where the pieces meet
-            fade = min(JOIN_FADE, (b - a) / 3)
-            fades = ((f",afade=t=in:st=0:d={fade:.3f}" if i > 0 else "")
-                     + (f",afade=t=out:st={b - a - fade:.3f}:d={fade:.3f}" if i < n - 1 else ""))
-            parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS{fades}[a{i}]")
-            labels.append(f"[a{i}]")
-    graph = ";".join(parts) + f";{''.join(labels)}concat=n={len(keeps)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else "")
-    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", cut, "-filter_complex", graph, "-map", "[v]",
+            fades = ""
+            if i > 0 and joins[i - 1]["tr"] == "cut":  # no click where hard-cut pieces meet
+                fades += f",afade=t=in:st=0:d={min(JOIN_FADE, (b - a) / 3):.3f}"
+            if i < n - 1 and joins[i]["tr"] == "cut":
+                f = min(JOIN_FADE, (b - a) / 3)
+                fades += f",afade=t=out:st={b - a - f:.3f}:d={f:.3f}"
+            parts.append(f"[0:a]atrim=start={max(0.0, a):.3f}:end={b:.3f},asetpts=PTS-STARTPTS{fades}[a{i}]")
+    if not smooth:
+        labels = "".join(f"[v{i}]" + (f"[a{i}]" if audio else "") for i in range(n))
+        parts.append(f"{labels}concat=n={n}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else ""))
+    else:
+        v, a_, length = "v0", "a0", ext[0][1] - max(0.0, ext[0][0])
+        for i in range(1, n):
+            j = joins[i - 1]
+            seg = ext[i][1] - max(0.0, ext[i][0])
+            if j["tr"] == "cut":
+                parts.append(f"[{v}][v{i}]concat=n=2:v=1:a=0[x{i}]")
+                if audio:
+                    parts.append(f"[{a_}][a{i}]concat=n=2:v=0:a=1[y{i}]")
+                length += seg
+            else:
+                d = j["d"]
+                parts.append(f"[{v}][v{i}]xfade=transition={transitions.XFADE[j['tr']]}:duration={d:.3f}"
+                             f":offset={length - d:.3f}[x{i}]")
+                if audio:
+                    parts.append(f"[{a_}][a{i}]acrossfade=d={d:.3f}:c1=tri:c2=tri[y{i}]")
+                length += seg - d
+            v, a_ = f"x{i}", f"y{i}"
+        parts.append(f"[{v}]null[v]")
+        if audio:
+            parts.append(f"[{a_}]anull[a]")
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", cut, "-filter_complex", ";".join(parts), "-map", "[v]",
           *(["-map", "[a]", "-c:a", "aac", "-b:a", "256k"] if audio else []),
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", out], cancel)
 
@@ -112,22 +150,25 @@ def _working_copy(src: Path, s: float, dur: float, tmp: Path, opts: RenderOption
 
 def _clean_up(tmp: Path, joined: Path, words: list, s: float, e: float, style: dict, chunks: list,
               cancel: Callable[[], bool], src: Optional[Path] = None,
-              cuts_doc: Optional[dict] = None) -> tuple[Optional[list], list, float]:
+              cuts_doc: Optional[dict] = None) -> tuple[Optional[list], list, float, list]:
     """Cut filler words / long pauses and the parts you deleted (`cuts_doc` = the clip layout's
-    {cuts, keep}) out of the working copy (in place) and move the caption chunks onto the
-    shorter clip. Returns (kept source ranges or None, chunks, new end)."""
+    {cuts, keep, joins}) out of the working copy (in place), with each join's transition, and
+    move the caption chunks onto the shorter clip.
+    Returns (kept source ranges or None, chunks, new end, zoom steps of jump cuts)."""
+    from .. import transitions
     cuts_doc = cuts_doc or {}
     loud = None
     if style.get("cut_silence") and src is not None:
         loud = motion.loud_grid(src, s, e, styles.LOUD_HOP)
     cuts = styles.clip_cuts(words, s, e, style, loud, cuts_doc.get("cuts"), cuts_doc.get("keep"))
     if not cuts:
-        return None, chunks, e
+        return None, chunks, e, []
     keeps = styles.keep_ranges(s, e, cuts)
-    apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel)
+    joins = transitions.plan(keeps, cuts_doc.get("cuts"), style, cuts_doc.get("joins"))
+    apply_cuts(tmp, [(a - s, b - s) for a, b in keeps], joined, cancel, joins)
     joined.replace(tmp)
     chunks = styles.remap_chunks(chunks, s, keeps, bool(style.get("cut_fillers")))
-    return keeps, chunks, s + sum(b - a for a, b in keeps)
+    return keeps, chunks, s + sum(b - a for a, b in keeps), transitions.zoom_steps(keeps, joins)
 
 
 def render_clip(src: Path, segs, start: float, end: float, title: str, out_path: Path,
@@ -178,8 +219,8 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         # clean-up: cut filler words / long pauses, then move the captions onto the shorter clip
         words = [w for seg in segs for w in seg.get("words", [])]
-        keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_joined.mp4", words, s, e, style, chunks, cancel,
-                                     src, cuts)
+        keeps, chunks, e, jump = _clean_up(tmp, out / f"_{stem}_joined.mp4", words, s, e, style, chunks, cancel,
+                                           src, cuts)
         dur = e - s
         # motion & sound on the clip's own timeline (after the clean-up cuts)
         def inside(t: float) -> bool:
@@ -241,7 +282,7 @@ def render_clip(src: Path, segs, start: float, end: float, title: str, out_path:
         if spec:
             specs.append(spec)
         images = [x for sp in specs for x in ("-loop", "1", "-i", str(sp["path"]))]
-        zchain, top = motion.zoom_chain("base", pts, style.get("motion", "off"), fps, OUT_W, OUT_H)
+        zchain, top = motion.zoom_chain("base", pts, style.get("motion", "off"), fps, OUT_W, OUT_H, jump)
         chain, top = image_chain(top, specs, 1)
         pchain, top = progress_chain(top, style, dur)
         graph = layout + "".join(";" + x for x in (zchain, chain, pchain) if x) + f";[{top}]{subs}[v]"
@@ -304,8 +345,8 @@ def render_x_clip(src: Path, segs, start: float, end: float, headline: str, out_
         _working_copy(src, s, e - s, tmp, opts, cancel)
         chunks = styles.effective_chunks(segs, s, e, style["words"], captions)
         words = [w for seg in segs for w in seg.get("words", [])]
-        _keeps, chunks, e = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks, cancel,
-                                      src, cuts)
+        _keeps, chunks, e, _jump = _clean_up(tmp, out / f"_{stem}_xjoined.mp4", words, s, e, style, chunks,
+                                             cancel, src, cuts)
         W, H = reframe.probe_size(tmp)
         bars = (analysis or {}).get("bars") or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         bx, by = int(bars["x"] * W) // 2 * 2, int(bars["y"] * H) // 2 * 2
