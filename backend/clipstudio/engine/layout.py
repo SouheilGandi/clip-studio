@@ -134,6 +134,9 @@ def clean_layout(d: Optional[dict], per_clip: bool = True) -> Optional[dict]:
                     if b - a >= 0.05:
                         cuts.append([a, b])
             out["cuts"] = sorted(cuts)
+        if isinstance(d.get("joins"), list):
+            from ..transitions import clean_joins
+            out["joins"] = clean_joins(d["joins"])
         for k in ("splits", "keep"):
             if isinstance(d.get(k), list):
                 out[k] = sorted({round(max(0.0, float(x)), 3) for x in d[k][:300] if isinstance(x, (int, float))})

@@ -58,6 +58,7 @@ Clip Studio automates the whole path from source video to posted clip, while kee
 **Editor**
 - Review grid with keyboard shortcuts (approve, reject, next, undo), timeline trimming and "pick more".
 - **Cutting:** a clip timeline under the preview to split anywhere (S), delete pieces from the middle of a clip (Delete) and bring them back, cut by selecting words in the transcript, and undo/redo.
+- **Transitions:** a Transitions tab with 8 presets (fade, dip to black, swipe, zoom blur, flash, whip pan, glitch, blur) and a length for every join of a clip or edit, a campaign default, and an automatic zoom in/out on jump cuts.
 - **Layouts:** auto (chosen per shot), follow the speaker, fixed framing, fit on blur, split screen (webcam over gameplay), two speakers stacked, picture-in-picture, and gameplay focus. Webcam boxes are detected and remembered per channel.
 - **Captions:** word-by-word highlighted captions with style presets, custom fonts, hook titles (with colour emoji), caption text editing, and optional removal of long pauses and filler words.
 - **Motion and sound:** zoom punches on the loudest moments snapped to word starts, synthesized sound effects, and background music with ducking under speech.
